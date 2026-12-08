@@ -4924,8 +4924,9 @@ public function meuspedido($id)
     $CheckInAntecipado = false;
     $CheckOutAtrasado = false;
     $valorPagarRestante = 0;
+    $calculo = null;
 
-    if ($hospedagem->checkin_at != null && $hospedagem->checkin == 1) {
+    if ($hospedagem->checkin_at != null && in_array((int) $hospedagem->checkin, [1, 2], true)) {
 
         $calculoService = new \App\Services\CalculoHospedagemService();
 
@@ -4951,7 +4952,8 @@ public function meuspedido($id)
         'arquivo',
         'cancelar',
         'hoje',
-        'valorPagarRestante'
+        'valorPagarRestante',
+        'calculo'
     ));
 }
     public function meuspedido_OLD($id){
