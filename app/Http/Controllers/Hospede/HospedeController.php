@@ -60,42 +60,58 @@ class HospedeController extends Controller
     
     }
 
-    public function checkout($id, $hospede){
+    public function checkout($id, $hospede)
+    {
+        date_default_timezone_set('America/Sao_Paulo');
 
+        $id = Crypt::decrypt($id);
+        $hospede = Crypt::decrypt($hospede);
 
-    date_default_timezone_set('America/Sao_Paulo');
-    $id = Crypt::decrypt($id);
-    $hospede = Crypt::decrypt($hospede);
-    //dd($hospede);
-    
+        // Mantém a verificação existente dos produtos vinculados ao checkout.
+        $carrinhoCount = \App\CheckOut::where('hospedagem_id', $id)
+            ->where('usuario_id', $hospede)
+            ->count();
 
-    // Verifica Pendencias
-    $carrinhoCount = \App\CheckOut::where('hospedagem_id', $id)
-    ->where('usuario_id', $hospede)
-    ->count();
-    
-    if($carrinhoCount > 0){
-        //\Session::flash('message', ['msg'=>"Existe Produtos no carrinho!", 'class'=>'danger']);
-        //return redirect()->back();
+        $hora = date('Y-m-d H:i:s');
+
+        DB::transaction(function () use ($id, $hora) {
+            $hospedagem = \App\Hospede::where('id', $id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // Não registra nem recalcula novamente um checkout já concluído.
+            if ($hospedagem->checkout_at) {
+                return;
+            }
+
+            $hospedagem->checkin = 2;
+            $hospedagem->checkout_user_id = Auth::user()->id;
+            $hospedagem->checkout_at = $hora;
+            $hospedagem->save();
+
+            /*
+             * Finaliza o cálculo usando a data e hora reais da saída.
+             * Preserva entrada antecipada, tolerância, saída após o limite,
+             * tarifas por temporada e desconto Mecenas sem reaplicá-lo.
+             */
+            $calculo = app(\App\Services\CalculoHospedagemService::class)
+                ->calcular($hospedagem);
+
+            $hospedagem->qntdiarias = $calculo['dias'];
+            $hospedagem->valor = $calculo['valor_total'];
+            $hospedagem->valor_restante = $calculo['valor_restante'];
+            $hospedagem->save();
+        });
+
+        \Session::flash('message', [
+            'msg' => 'Check-Out realizado com sucesso!',
+            'class' => 'success',
+        ]);
+
+        return redirect()->route('checkOut');
     }
 
-    //dd($carrinhoCount);
-    
-    $hora = date("Y-m-d H:i:s");
-    $hospedagem = \App\Hospede::findOrFail($id);
-    //dd($hospedagem);
-    $hospedagem->checkin = 2;
-    $hospedagem->checkout_user_id = Auth::user()->id;
-    $hospedagem->checkout_at = $hora;
-    $hospedagem->update();
-
-    \Session::flash('message', ['msg'=>"Check-Out realizado com sucesso!", 'class'=>'success']);
-    return redirect()->route('checkOut');
-    //return redirect()->back();
-    //dd($hospedagem); 
-    
-    }
-       public function index(){
+    public function index(){
 
 /*
        Carbon::setTestNow(
