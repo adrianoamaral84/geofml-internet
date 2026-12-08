@@ -10,9 +10,9 @@ class AllowMultiplePaymentsPerHospedagem extends Migration
     public function up()
     {
         /*
-         * Remove qualquer índice UNIQUE que contenha hospedagem_id.
-         * O nome pode variar entre bancos: instalações antigas podem ter
-         * o índice chamado apenas "hospedagem_id".
+         * Garante primeiro um índice não único para a FK continuar indexada.
+         * Depois remove qualquer UNIQUE que contenha hospedagem_id, inclusive
+         * índices legados cujo nome seja apenas "hospedagem_id".
          */
         $indexes = DB::select(
             "SHOW INDEX FROM pagamento WHERE Column_name = ?",
@@ -22,15 +22,9 @@ class AllowMultiplePaymentsPerHospedagem extends Migration
         $hasRegularIndex = false;
 
         foreach ($indexes as $index) {
-            if ((int) $index->Non_unique === 0 && $index->Key_name !== 'PRIMARY') {
-                $sql = 'ALTER TABLE ' . DB::getQueryGrammar()->wrapTable('pagamento')
-                    . ' DROP INDEX ' . DB::getQueryGrammar()->wrap($index->Key_name);
-                DB::statement($sql);
-                continue;
-            }
-
             if ((int) $index->Non_unique === 1) {
                 $hasRegularIndex = true;
+                break;
             }
         }
 
@@ -38,6 +32,14 @@ class AllowMultiplePaymentsPerHospedagem extends Migration
             Schema::table('pagamento', function (Blueprint $table) {
                 $table->index('hospedagem_id');
             });
+        }
+
+        foreach ($indexes as $index) {
+            if ((int) $index->Non_unique === 0 && $index->Key_name !== 'PRIMARY') {
+                $sql = 'ALTER TABLE ' . DB::getQueryGrammar()->wrapTable('pagamento')
+                    . ' DROP INDEX ' . DB::getQueryGrammar()->wrap($index->Key_name);
+                DB::statement($sql);
+            }
         }
     }
 
