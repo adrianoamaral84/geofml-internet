@@ -188,7 +188,10 @@ class PagamentoController extends Controller
 
     $hospedagem = \App\Hospede::with('user')->findOrFail($hospedagemId);
 
-    if ((int) Auth::id() !== (int) $hospedagem->user_id) {
+    if (
+        (int) Auth::id() !== (int) $hospedagem->user_id &&
+        !$this->usuarioPodeGerenciarHospedagem()
+    ) {
         Log::warning('Tentativa de gerar pagamento para hospedagem de outro usuário.', [
             'usuario_id' => Auth::id(),
             'hospedagem_id' => $hospedagem->id,
@@ -394,6 +397,30 @@ $pagtesouro = \App\PagTesouro::findOrFail(
 
 
 
+
+private function usuarioPodeGerenciarHospedagem(): bool
+{
+    $usuario = Auth::user();
+
+    if (!$usuario || !method_exists($usuario, 'hasRole')) {
+        return false;
+    }
+
+    $perfisPermitidos = [
+        'atendente',
+        'administrador_geral',
+        'administrador',
+        'auxiliar_administrador_geral',
+    ];
+
+    foreach ($perfisPermitidos as $perfil) {
+        if ($usuario->hasRole($perfil)) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
     public function processaRequisicao($id)
     {
