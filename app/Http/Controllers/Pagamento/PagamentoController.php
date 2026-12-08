@@ -12,6 +12,7 @@ use Carbon\Carbon;
 use DateTime;
 use DateInterval;
 use Illuminate\Support\Facades\DB;
+use App\Services\CalculoHospedagemService;
 
 
 class PagamentoController extends Controller
