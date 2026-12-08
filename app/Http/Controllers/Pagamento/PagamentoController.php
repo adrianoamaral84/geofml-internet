@@ -186,217 +186,176 @@ class PagamentoController extends Controller
 {
     $hospedagemId = Crypt::decrypt($id);
 
-    $hospedagem = \App\Hospede::with('user')->findOrFail($hospedagemId);
-
-    if (
-        (int) Auth::id() !== (int) $hospedagem->user_id &&
-        !$this->usuarioPodeGerenciarHospedagem()
-    ) {
-        Log::warning('Tentativa de gerar pagamento para hospedagem de outro usuário.', [
-            'usuario_id' => Auth::id(),
-            'hospedagem_id' => $hospedagem->id,
-        ]);
-
-        abort(403);
-    }
-
     /*
-     * Não reutiliza a proximaUrl de uma sessão anterior.
-     * Ao fechar a janela do PagTesouro sem concluir, essa URL pode ficar inválida.
-     * Nesse caso, a cobrança anterior é marcada como substituída e uma nova sessão
-     * é criada no PagTesouro.
+     * A hospedagem é bloqueada até terminar a geração da cobrança.
+     * Requisições simultâneas para o mesmo registro aguardam a primeira
+     * e reutilizam a cobrança criada, em vez de abrir outra sessão no PagTesouro.
      */
-    $pagamentoAtual = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
-        ->where('tipo', 'pagamento_restante')
-        ->orderByDesc('id')
-        ->first();
+    return DB::transaction(function () use ($hospedagemId) {
+        $hospedagem = \App\Hospede::where('id', $hospedagemId)
+            ->lockForUpdate()
+            ->firstOrFail();
 
-    if ($pagamentoAtual && in_array($pagamentoAtual->situacao, ['CRIADO', 'INICIADO'], true)) {
-        $pagamentoAtual->situacao = 'SUBSTITUIDO';
-        $pagamentoAtual->save();
-    }
+        $hospedagem->load('user');
 
-    if ($pagamentoAtual && in_array(
-        $pagamentoAtual->situacao,
-        ['CONCLUIDO', 'PAGO', 'PAGAMENTO_CONCLUIDO'],
-        true
-    )) {
-        return response('O pagamento restante já foi confirmado. Esta janela pode ser fechada.', 200);
-    }
+        if (
+            (int) Auth::id() !== (int) $hospedagem->user_id &&
+            !$this->usuarioPodeGerenciarHospedagem()
+        ) {
+            Log::warning('Tentativa de gerar pagamento para hospedagem de outro usuário.', [
+                'usuario_id' => Auth::id(),
+                'hospedagem_id' => $hospedagem->id,
+            ]);
 
-    /* O valor recebido pela URL é ignorado; o servidor sempre recalcula. */
-    $calculo = app(CalculoHospedagemService::class)->calcular($hospedagem);
-    $valorRestante = round((float) $calculo['valor_restante'], 2);
+            abort(403);
+        }
 
+        /* O valor recebido pela URL é ignorado; o servidor sempre recalcula. */
+        $calculo = app(CalculoHospedagemService::class)->calcular($hospedagem);
+        $valorRestante = round((float) $calculo['valor_restante'], 2);
 
-    if ($valorRestante <= 0) {
-        return response('Não há valor restante para pagamento. Esta janela pode ser fechada.', 200);
-    }
+        if ($valorRestante <= 0) {
+            return response('Não há valor restante para pagamento. Esta janela pode ser fechada.', 200);
+        }
 
-    
+        $pagamentoAtual = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
+            ->where('tipo', 'pagamento_restante')
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
 
-    $hospedagem->qntdiarias = $calculo['dias'];
-$hospedagem->valor = $calculo['valor_total'];
-$hospedagem->valor_restante = $valorRestante;
-$hospedagem->save();
+        $situacoesConfirmadas = ['CONCLUIDO', 'PAGO', 'PAGAMENTO_CONCLUIDO'];
 
-/*
- * Simulador local do pagamento restante.
- */
-if (config('services.pagtesouro.modo_teste')) {
-    $pagamento = new \App\Pagamento();
+        if ($pagamentoAtual && in_array($pagamentoAtual->situacao, $situacoesConfirmadas, true)) {
+            return response('O pagamento restante já foi confirmado. Esta janela pode ser fechada.', 200);
+        }
 
-    $pagamento->idPagamento =
-        'TESTE-RESTANTE-' . strtoupper(uniqid());
+        /*
+         * Idempotência: se já existe uma sessão em aberto, devolve a mesma URL.
+         * Isso cobre duplo clique, refresh e chamadas concorrentes.
+         */
+        if ($pagamentoAtual && in_array($pagamentoAtual->situacao, ['CRIADO', 'INICIADO', 'GERANDO'], true)) {
+            if (!empty($pagamentoAtual->proximaUrl) && $pagamentoAtual->proximaUrl !== '#') {
+                return redirect()->away($pagamentoAtual->proximaUrl);
+            }
 
-    $pagamento->proximaUrl = '#';
-    $pagamento->hospedagem_id = $hospedagem->id;
-    $pagamento->tipo = 'pagamento_restante';
-    $pagamento->situacao = 'CRIADO';
-    $pagamento->valor = $valorRestante;
-    $pagamento->save();
+            return response(
+                'Já existe uma solicitação de pagamento em processamento. Aguarde alguns instantes e consulte novamente.',
+                409
+            );
+        }
 
-    $pagamento->proximaUrl = route(
-        'pagamento.simulador',
-        [
-            'id' => Crypt::encrypt($pagamento->id),
-        ]
-    );
+        $hospedagem->qntdiarias = $calculo['dias'];
+        $hospedagem->valor = $calculo['valor_total'];
+        $hospedagem->valor_restante = $valorRestante;
+        $hospedagem->save();
 
-    $pagamento->save();
+        if (config('services.pagtesouro.modo_teste')) {
+            $pagamento = new \App\Pagamento();
+            $pagamento->idPagamento = 'TESTE-RESTANTE-' . strtoupper(uniqid());
+            $pagamento->proximaUrl = '#';
+            $pagamento->hospedagem_id = $hospedagem->id;
+            $pagamento->tipo = 'pagamento_restante';
+            $pagamento->situacao = 'CRIADO';
+            $pagamento->valor = $valorRestante;
+            $pagamento->save();
 
-    return redirect()->to($pagamento->proximaUrl);
+            $pagamento->proximaUrl = route('pagamento.simulador', [
+                'id' => Crypt::encrypt($pagamento->id),
+            ]);
+            $pagamento->save();
+
+            return redirect()->to($pagamento->proximaUrl);
+        }
+
+        $pagtesouro = \App\PagTesouro::findOrFail(
+            config('services.pagtesouro.config_id')
+        );
+
+        $dataString = json_encode(
+            $this->prepareJsonPagamentoRestante($hospedagem, $valorRestante),
+            JSON_UNESCAPED_UNICODE
+        );
+
+        if ($dataString === false) {
+            Log::error('Falha ao codificar os dados do PagTesouro.', [
+                'hospedagem_id' => $hospedagem->id,
+                'json_error' => json_last_error_msg(),
+            ]);
+
+            return response('Não foi possível preparar os dados do pagamento.', 500);
+        }
+
+        $ch = curl_init($pagtesouro->url);
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST => 'POST',
+            CURLOPT_POSTFIELDS => $dataString,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                'Content-Type: application/json',
+                'Authorization: Bearer ' . $pagtesouro->token,
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 20,
+            CURLOPT_TIMEOUT => 30,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_SSL_VERIFYPEER => true,
+        ]);
+
+        $resultadoApi = curl_exec($ch);
+        $erroCurl = curl_error($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($resultadoApi === false) {
+            Log::error('Erro de comunicação com o PagTesouro.', [
+                'hospedagem_id' => $hospedagem->id,
+                'erro' => $erroCurl,
+            ]);
+
+            return response('Erro ao comunicar com o PagTesouro.', 502);
+        }
+
+        $resultado = json_decode($resultadoApi);
+
+        if (json_last_error() !== JSON_ERROR_NONE || !is_object($resultado)) {
+            Log::error('Resposta inválida do PagTesouro.', [
+                'hospedagem_id' => $hospedagem->id,
+                'http_code' => $httpCode,
+                'resposta' => $resultadoApi,
+            ]);
+
+            return response('O PagTesouro retornou uma resposta inválida.', 502);
+        }
+
+        if ($httpCode < 200 || $httpCode >= 300 || isset($resultado->codigo)) {
+            $mensagem = $resultado->descricao ?? 'Não foi possível gerar o pagamento no PagTesouro.';
+
+            Log::warning('PagTesouro recusou a geração do pagamento.', [
+                'hospedagem_id' => $hospedagem->id,
+                'http_code' => $httpCode,
+                'resposta' => $resultadoApi,
+            ]);
+
+            return response($mensagem, 422);
+        }
+
+        if (empty($resultado->idPagamento) || empty($resultado->proximaUrl)) {
+            return response('O PagTesouro não retornou os dados necessários do pagamento.', 502);
+        }
+
+        $pagamento = new \App\Pagamento();
+        $pagamento->idPagamento = $resultado->idPagamento;
+        $pagamento->proximaUrl = $resultado->proximaUrl;
+        $pagamento->hospedagem_id = $hospedagem->id;
+        $pagamento->tipo = 'pagamento_restante';
+        $pagamento->situacao = $resultado->situacao->codigo ?? 'CRIADO';
+        $pagamento->valor = $valorRestante;
+        $pagamento->save();
+
+        return redirect()->away($resultado->proximaUrl);
+    });
 }
-
-/*
- * Somente produção/homologação.
- */
-$pagtesouro = \App\PagTesouro::findOrFail(
-    config('services.pagtesouro.config_id')
-);
-
-
-
-
-//    $pagtesouro = \App\PagTesouro::findOrFail(2);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    //
-    $dataString = json_encode(
-        $this->prepareJsonPagamentoRestante($hospedagem, $valorRestante),
-        JSON_UNESCAPED_UNICODE
-    );
-
-    if ($dataString === false) {
-        Log::error('Falha ao codificar os dados do PagTesouro.', [
-            'hospedagem_id' => $hospedagem->id,
-            'json_error' => json_last_error_msg(),
-        ]);
-
-        return response('Não foi possível preparar os dados do pagamento.', 500);
-    }
-
-    $ch = curl_init($pagtesouro->url);
-    curl_setopt_array($ch, [
-        CURLOPT_CUSTOMREQUEST => 'POST',
-        CURLOPT_POSTFIELDS => $dataString,
-        CURLOPT_HTTPHEADER => [
-            'Accept: application/json',
-            'Content-Type: application/json',
-            'Authorization: Bearer ' . $pagtesouro->token,
-        ],
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 20,
-        CURLOPT_TIMEOUT => 30,
-        // Em produção, mantenha a validação SSL ativada.
-        CURLOPT_SSL_VERIFYHOST => 2,
-        CURLOPT_SSL_VERIFYPEER => true,
-    ]);
-
-    $resultadoApi = curl_exec($ch);
-    $erroCurl = curl_error($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($resultadoApi === false) {
-        Log::error('Erro de comunicação com o PagTesouro.', [
-            'hospedagem_id' => $hospedagem->id,
-            'erro' => $erroCurl,
-        ]);
-
-        return response('Erro ao comunicar com o PagTesouro.', 502);
-    }
-
-    $resultado = json_decode($resultadoApi);
-
-    if (json_last_error() !== JSON_ERROR_NONE || !is_object($resultado)) {
-        Log::error('Resposta inválida do PagTesouro.', [
-            'hospedagem_id' => $hospedagem->id,
-            'http_code' => $httpCode,
-            'resposta' => $resultadoApi,
-        ]);
-
-        return response('O PagTesouro retornou uma resposta inválida.', 502);
-    }
-
-    if ($httpCode < 200 || $httpCode >= 300 || isset($resultado->codigo)) {
-        $mensagem = $resultado->descricao ?? 'Não foi possível gerar o pagamento no PagTesouro.';
-
-        Log::warning('PagTesouro recusou a geração do pagamento.', [
-            'hospedagem_id' => $hospedagem->id,
-            'http_code' => $httpCode,
-            'resposta' => $resultadoApi,
-        ]);
-
-        return response($mensagem, 422);
-    }
-
-    if (empty($resultado->idPagamento) || empty($resultado->proximaUrl)) {
-        return response('O PagTesouro não retornou os dados necessários do pagamento.', 502);
-    }
-
-    $pagamento = new \App\Pagamento();
-    $pagamento->idPagamento = $resultado->idPagamento;
-    $pagamento->proximaUrl = $resultado->proximaUrl;
-    $pagamento->hospedagem_id = $hospedagem->id;
-    $pagamento->tipo = 'pagamento_restante';
-    $pagamento->situacao = $resultado->situacao->codigo ?? 'CRIADO';
-    $pagamento->valor = $valorRestante;
-    $pagamento->save();
-
-    return redirect()->away($resultado->proximaUrl);
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 private function usuarioPodeGerenciarHospedagem(): bool
 {
