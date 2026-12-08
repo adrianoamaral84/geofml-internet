@@ -218,23 +218,31 @@ class PagamentoController extends Controller
             return response('Não há valor restante para pagamento. Esta janela pode ser fechada.', 200);
         }
 
-        $pagamentoAtual = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
-            ->where('tipo', 'pagamento_restante')
-            ->orderByDesc('id')
-            ->lockForUpdate()
-            ->first();
-
         $situacoesConfirmadas = ['CONCLUIDO', 'PAGO', 'PAGAMENTO_CONCLUIDO'];
 
-        if ($pagamentoAtual && in_array($pagamentoAtual->situacao, $situacoesConfirmadas, true)) {
+        $pagamentoConfirmado = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
+            ->where('tipo', 'pagamento_restante')
+            ->whereIn('situacao', $situacoesConfirmadas)
+            ->lockForUpdate()
+            ->exists();
+
+        if ($pagamentoConfirmado) {
             return response('O pagamento restante já foi confirmado. Esta janela pode ser fechada.', 200);
         }
 
         /*
-         * Idempotência: se já existe uma sessão em aberto, devolve a mesma URL.
-         * Isso cobre duplo clique, refresh e chamadas concorrentes.
+         * Idempotência: se já existe qualquer sessão em aberto, devolve a mesma URL.
+         * Isso cobre duplo clique, refresh e chamadas concorrentes, inclusive quando
+         * existem registros históricos substituídos para a mesma hospedagem.
          */
-        if ($pagamentoAtual && in_array($pagamentoAtual->situacao, ['CRIADO', 'INICIADO', 'GERANDO'], true)) {
+        $pagamentoAtual = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
+            ->where('tipo', 'pagamento_restante')
+            ->whereIn('situacao', ['CRIADO', 'INICIADO', 'GERANDO'])
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
+
+        if ($pagamentoAtual) {
             if (!empty($pagamentoAtual->proximaUrl) && $pagamentoAtual->proximaUrl !== '#') {
                 return redirect()->away($pagamentoAtual->proximaUrl);
             }
