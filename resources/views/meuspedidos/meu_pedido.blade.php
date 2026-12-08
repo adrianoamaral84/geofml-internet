@@ -658,11 +658,11 @@
  
                         @if($hospedagem->status == 2)
                          @if($hospedagem->checkin_at != null)
-                         @if($hospedagem->checkin == 1)
+                         @if(in_array((int) $hospedagem->checkin, [1, 2], true))
 
                          <div class="form-group col-sm-12 col-md-3 col-lg-3">                  
 
-                            <label class="control-label">{{ __('Valor Restante') }}<font color="red"> até o momento </font></label>
+                            <label class="control-label">{{ __('Valor Restante') }}<font color="red"> @if($hospedagem->checkin == 1) até o momento @else após o check-out @endif </font></label>
                             <input type="text" class="form-control boxed @error('valor') is-invalid @enderror" value="{{ number_format( $hospedagem->valor_restante, 2, ',', '.' )}}" name="valorrestante" id="valorrestante" required autofocus readonly onpaste="return false;">
 
                             @error('valor')
@@ -862,7 +862,7 @@
                                     @endif
                                   
                                     @if($hospedagem->status == 2)
-                                    @if($hospedagem->checkin == 1)
+                                    @if(in_array((int) $hospedagem->checkin, [1, 2], true))
                                     @if($valorPagarRestante > 0)
                                     @role('atendente|administrador_geral|auxiliar_administrador_geral')
                                     <a class="btn btn-success" style="color: white;" target="_blank" title="Realizar Pagamento Restante" onClick="myFunction2()">
