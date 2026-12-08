@@ -34,7 +34,28 @@ class CalculoHospedagemService
             $timezone
         )->startOfDay();
 
-        $diariasContratadas = $dataInicio->diffInDays($dataTermino);
+        /*
+         * No checkout antecipado, a data efetiva de saída passa a ser
+         * o limite do período cobrado. Sem checkout registrado, continua
+         * valendo integralmente o período contratado.
+         *
+         * Exemplo: reserva de 20 a 25, checkout no dia 24:
+         * são 4 diárias (20, 21, 22 e 23), antes de eventuais extras.
+         */
+        $checkoutAt = $hospedagem->checkout_at
+            ? Carbon::parse($hospedagem->checkout_at, $timezone)
+            : null;
+
+        $dataTerminoCalculo = $dataTermino->copy();
+
+        if (
+            $checkoutAt &&
+            $checkoutAt->copy()->startOfDay()->lt($dataTermino)
+        ) {
+            $dataTerminoCalculo = $checkoutAt->copy()->startOfDay();
+        }
+
+        $diariasContratadas = $dataInicio->diffInDays($dataTerminoCalculo);
 
         if ($diariasContratadas < 1) {
             $diariasContratadas = 1;
@@ -77,7 +98,7 @@ class CalculoHospedagemService
             ? Carbon::parse($hospedagem->checkout_at, $timezone)
             : Carbon::now($timezone);
 
-        $limiteCheckoutReserva = $dataTermino
+        $limiteCheckoutReserva = $dataTerminoCalculo
             ->copy()
             ->setTimeFromTimeString($horarios->saida)
             ->addHours($tolerancia);
@@ -85,7 +106,7 @@ class CalculoHospedagemService
         if ($momentoFinal->gt($limiteCheckoutReserva)) {
             $checkoutAtrasado = true;
 
-            $extraSaida = $dataTermino->diffInDays(
+            $extraSaida = $dataTerminoCalculo->diffInDays(
                 $momentoFinal->copy()->startOfDay()
             );
 
@@ -112,7 +133,19 @@ class CalculoHospedagemService
             $valorRestante = 0;
         }
 
+        $percentualDesconto = $hospedagem->user
+            ? (float) $hospedagem->user->percentual_desconto
+            : 0;
+
+        $tarifaBruta = $percentualDesconto > 0
+            ? round($valorTarifa / (1 - $percentualDesconto / 100), 2)
+            : $valorTarifa;
+
         return [
+            'percentual_desconto' => $percentualDesconto,
+            'tarifa_bruta' => $tarifaBruta,
+            'desconto_diaria' => round($tarifaBruta - $valorTarifa, 2),
+            'desconto_total' => round(($tarifaBruta * $dias) - $valorTotal, 2),
             'dias' => $dias,
             'diarias_contratadas' => $diariasContratadas,
             'diarias_extra_entrada' => $extraEntrada,
