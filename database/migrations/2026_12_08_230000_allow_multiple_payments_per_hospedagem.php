@@ -9,23 +9,32 @@ class AllowMultiplePaymentsPerHospedagem extends Migration
 {
     public function up()
     {
-        $uniqueIndex = DB::select(
-            "SHOW INDEX FROM pagamento WHERE Key_name = ?",
-            ['pagamento_hospedagem_id_unique']
+        /*
+         * Remove qualquer índice UNIQUE que contenha hospedagem_id.
+         * O nome pode variar entre bancos: instalações antigas podem ter
+         * o índice chamado apenas "hospedagem_id".
+         */
+        $indexes = DB::select(
+            "SHOW INDEX FROM pagamento WHERE Column_name = ?",
+            ['hospedagem_id']
         );
 
-        if (!empty($uniqueIndex)) {
-            Schema::table('pagamento', function (Blueprint $table) {
-                $table->dropUnique('pagamento_hospedagem_id_unique');
-            });
+        $hasRegularIndex = false;
+
+        foreach ($indexes as $index) {
+            if ((int) $index->Non_unique === 0 && $index->Key_name !== 'PRIMARY') {
+                $sql = 'ALTER TABLE ' . DB::getQueryGrammar()->wrapTable('pagamento')
+                    . ' DROP INDEX ' . DB::getQueryGrammar()->wrap($index->Key_name);
+                DB::statement($sql);
+                continue;
+            }
+
+            if ((int) $index->Non_unique === 1) {
+                $hasRegularIndex = true;
+            }
         }
 
-        $regularIndex = DB::select(
-            "SHOW INDEX FROM pagamento WHERE Key_name = ?",
-            ['pagamento_hospedagem_id_index']
-        );
-
-        if (empty($regularIndex)) {
+        if (!$hasRegularIndex) {
             Schema::table('pagamento', function (Blueprint $table) {
                 $table->index('hospedagem_id');
             });
@@ -47,15 +56,17 @@ class AllowMultiplePaymentsPerHospedagem extends Migration
             );
         }
 
-        $regularIndex = DB::select(
-            "SHOW INDEX FROM pagamento WHERE Key_name = ?",
-            ['pagamento_hospedagem_id_index']
+        $indexes = DB::select(
+            "SHOW INDEX FROM pagamento WHERE Column_name = ?",
+            ['hospedagem_id']
         );
 
-        if (!empty($regularIndex)) {
-            Schema::table('pagamento', function (Blueprint $table) {
-                $table->dropIndex('pagamento_hospedagem_id_index');
-            });
+        foreach ($indexes as $index) {
+            if ((int) $index->Non_unique === 1 && $index->Key_name !== 'PRIMARY') {
+                $sql = 'ALTER TABLE ' . DB::getQueryGrammar()->wrapTable('pagamento')
+                    . ' DROP INDEX ' . DB::getQueryGrammar()->wrap($index->Key_name);
+                DB::statement($sql);
+            }
         }
 
         Schema::table('pagamento', function (Blueprint $table) {
