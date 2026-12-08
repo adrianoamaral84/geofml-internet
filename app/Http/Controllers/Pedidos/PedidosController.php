@@ -536,11 +536,11 @@ public function confimrarPedido(Request $request){
             ->withInput();
     }
 
-    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + ((int) $request->criancas > 0 ? 1 : 0)) {
+    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + min((int) $request->criancas, 2)) {
         return redirect()
             ->back()
             ->withErrors([
-                'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de 1 criança de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
+                'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de até 2 crianças de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
             ])
             ->withInput();
     }
@@ -658,7 +658,7 @@ public function confimrarPedido(Request $request){
             ]);
     }
 
-    $diasHospedagem = $dataInicio->diffInDays(
+    $diasHospedagem = (int) $dataInicio->diffInDays(
         $dataTermino
     );
 
@@ -1102,71 +1102,15 @@ public function confimrarPedido(Request $request){
     |--------------------------------------------------------------------------
     */
 
-    $consultaPedidosDoMes =
-        \App\Hospede::where(
-            'user_id',
-            $usuario->id
-        )
-        ->whereYear(
-            'data_inicio',
-            $dataInicio->year
-        )
-        ->whereMonth(
-            'data_inicio',
-            $dataInicio->month
-        );
-
-    $pedidosDoMes =
-        (clone $consultaPedidosDoMes)->count();
-
-    $pedidosCampingMotorhome =
-        (clone $consultaPedidosDoMes)
-            ->whereIn(
-                'tipo_und_id',
-                [11, 12]
-            )
-            ->count();
-
-    $tipoCampingMotorhome = in_array(
-        (int) $request->tipo,
-        [11, 12],
-        true
+    $erroCota = \App\Services\LimiteMensalPedidos::mensagem(
+        (int) $usuario->id, $dataInicio, (int) $request->tipo,
+        $possuiAltaTemporada, 1, null
     );
 
-    /*
-    |--------------------------------------------------------------------------
-    | Limite Camping/Motor-Home
-    |--------------------------------------------------------------------------
-    */
-
-    if ($tipoCampingMotorhome) {
-        if ($pedidosCampingMotorhome >= 2) {
-            return redirect()
-                ->back()
-                ->withInput()
-                ->withErrors([
-                    'tipo' =>
-                        'Você já alcançou o limite de 2 pedidos '
-                        . 'para Camping e/ou Motor-Home neste mês.',
-                ]);
-        }
-    } else {
-        $limiteMensal = $possuiAltaTemporada
-            ? (int) $quantidadeReservas->reservas
-            : (int) $quantidadeReservas
-                ->qnt_reservas_baixa_temporada;
-
-        if ($pedidosDoMes >= $limiteMensal) {
-            return redirect()
-                ->back()
-                ->withInput()
-                ->withErrors([
-                    'peridoinicial' =>
-                        'Você já alcançou o limite de '
-                        . $limiteMensal
-                        . ' pedido(s) para esse mês.',
-                ]);
-        }
+    if ($erroCota !== null) {
+        return redirect()->back()
+            ->withInput()
+            ->withErrors(['peridoinicial' => $erroCota]);
     }
 
     /*
@@ -1617,11 +1561,11 @@ public function store(Request $request)
             ->withInput();
     }
 
-    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + ((int) $request->criancas > 0 ? 1 : 0)) {
+    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + min((int) $request->criancas, 2)) {
         return redirect()
             ->route('hospede.solicitarinscricao')
             ->withErrors([
-                'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de 1 criança de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
+                'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de até 2 crianças de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
             ])
             ->withInput();
     }
@@ -1733,7 +1677,7 @@ public function store(Request $request)
             ]);
     }
 
-    $diasHospedagem = $dataInicio->diffInDays(
+    $diasHospedagem = (int) $dataInicio->diffInDays(
         $dataTermino
     );
 
@@ -1983,54 +1927,8 @@ public function store(Request $request)
         true
     );
 
-    $consultaDuplicidade = \App\Hospede::where(
-            'data_inicio',
-            $dataInicio->format('Y-m-d')
-        )
-        ->where(
-            'data_termino',
-            $dataTermino->format('Y-m-d')
-        )
-        ->where(
-            'user_id',
-            $usuario->id
-        );
-
-    if ($isEdicao) {
-        $consultaDuplicidade->where(
-            'id',
-            '<>',
-            $pedidoAtual->id
-        );
-    }
-
-    if ($tipoCampingMotorhome) {
-        $pedidosCampingMotorhomeMesmoPeriodo =
-            (clone $consultaDuplicidade)
-                ->whereIn(
-                    'tipo_und_id',
-                    [11, 12]
-                )
-                ->count();
-
-        if ($pedidosCampingMotorhomeMesmoPeriodo >= 2) {
-            return redirect()
-                ->route('hospede.solicitarinscricao')
-                ->withInput()
-                ->withErrors([
-                    'peridoinicial' =>
-                        'Você já possui 2 pedidos de Camping e/ou Motor-Home para esse mesmo período.',
-                ]);
-        }
-    } elseif ($consultaDuplicidade->exists()) {
-        return redirect()
-            ->route('hospede.solicitarinscricao')
-            ->withInput()
-            ->withErrors([
-                'peridoinicial' =>
-                    'Você já possui uma inscrição para esse mesmo período.',
-            ]);
-    }
+    // A duplicidade da alta temporada e revalidada apos classificar as diarias,
+    // dentro da transacao com bloqueio, antes de gravar o pedido.
 
     /*
     |--------------------------------------------------------------------------
@@ -2277,67 +2175,15 @@ public function store(Request $request)
             ->withInput();
     }
 
-    $consultaPedidosDoMes =
-        \App\Hospede::where(
-            'user_id',
-            $usuario->id
-        )
-        ->whereYear(
-            'data_inicio',
-            $dataInicio->year
-        )
-        ->whereMonth(
-            'data_inicio',
-            $dataInicio->month
-        );
+    $erroCota = \App\Services\LimiteMensalPedidos::mensagem(
+        (int) $usuario->id, $dataInicio, (int) $request->tipo,
+        $possuiAltaTemporada, 1, ($isEdicao ? $pedidoAtual->id : null)
+    );
 
-    if ($isEdicao) {
-        $consultaPedidosDoMes->where(
-            'id',
-            '<>',
-            $pedidoAtual->id
-        );
-    }
-
-    $pedidosDoMes =
-        (clone $consultaPedidosDoMes)->count();
-
-    $pedidosCampingMotorhome =
-        (clone $consultaPedidosDoMes)
-            ->whereIn(
-                'tipo_und_id',
-                [11, 12]
-            )
-            ->count();
-
-    if ($tipoCampingMotorhome) {
-        if ($pedidosCampingMotorhome >= 2) {
-            return redirect()
-            ->route('hospede.solicitarinscricao')
-                ->withInput()
-                ->withErrors([
-                    'tipo' =>
-                        'Você já alcançou o limite de 2 pedidos '
-                        . 'para Camping e/ou Motor-Home neste mês.',
-                ]);
-        }
-    } else {
-        $limiteMensal = $possuiAltaTemporada
-            ? (int) $quantidadeReservas->reservas
-            : (int) $quantidadeReservas
-                ->qnt_reservas_baixa_temporada;
-
-        if ($pedidosDoMes >= $limiteMensal) {
-            return redirect()
-            ->route('hospede.solicitarinscricao')
-                ->withInput()
-                ->withErrors([
-                    'peridoinicial' =>
-                        'Você já alcançou o limite de '
-                        . $limiteMensal
-                        . ' pedido(s) para esse mês.',
-                ]);
-        }
+    if ($erroCota !== null) {
+        return redirect()->route('hospede.solicitarinscricao')
+            ->withInput()
+            ->withErrors(['peridoinicial' => $erroCota]);
     }
 
     /*
@@ -2434,24 +2280,17 @@ public function store(Request $request)
             ->lockForUpdate()
             ->first();
 
-        if (!$isEdicao) {
-            $pedidoDuplicado = \App\Hospede::where('user_id', $usuario->id)
-                ->where('tipo_und_id', (int) $request->tipo)
-                ->whereDate('data_inicio', $dataInicio->format('Y-m-d'))
-                ->whereDate('data_termino', $dataTermino->format('Y-m-d'))
-                ->where('adulto', (int) $request->adultos)
-                ->where('crianca', (int) $request->criancas)
-                ->whereIn('status', [0, 1, 2, 3, 4, 5])
-                ->exists();
+        $erroCota = \App\Services\LimiteMensalPedidos::mensagem((int) $usuario->id, $dataInicio, (int) $request->tipo, $possuiAltaTemporada, (int) $quantidadeReservas->reservas, ($isEdicao ? $pedidoAtual->id : null));
+        if ($erroCota !== null) {
+            DB::rollBack();
+            return redirect()->route('hospede.solicitarinscricao')->withInput()->withErrors(['tipo' => $erroCota]);
+        }
 
-            if ($pedidoDuplicado) {
+        if ($possuiAltaTemporada) {
+            $erroDuplicado = \App\Services\LimiteMensalPedidos::mensagemDuplicidadeAlta((int) $usuario->id, $dataInicio, $dataTermino, ($isEdicao ? $pedidoAtual->id : null));
+            if ($erroDuplicado !== null) {
                 DB::rollBack();
-                \Session::flash('message', [
-                    'msg' => 'Este pedido já foi registrado. Verifique em Minhas Solicitações antes de tentar novamente.',
-                    'class' => 'warning',
-                ]);
-
-                return redirect()->route('hospede.meuspedidos');
+                return redirect()->route('hospede.solicitarinscricao')->withInput()->withErrors(['peridoinicial' => $erroDuplicado]);
             }
         }
 

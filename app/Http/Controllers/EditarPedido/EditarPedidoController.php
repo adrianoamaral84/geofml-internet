@@ -655,9 +655,9 @@ public function confirmaEdicao(Request $request)
         ])->withInput();
     }
 
-    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + ((int) $request->criancas > 0 ? 1 : 0)) {
+    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + min((int) $request->criancas, 2)) {
         return redirect()->back()->withErrors([
-            'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de 1 criança de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
+            'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de até 2 crianças de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
         ])->withInput();
     }
 
@@ -804,7 +804,7 @@ public function confirmaEdicao(Request $request)
             ]);
     }
 
-    $diasHospedagem = $dataInicio->diffInDays(
+    $diasHospedagem = (int) $dataInicio->diffInDays(
         $dataTermino
     );
 
@@ -1272,82 +1272,15 @@ public function confirmaEdicao(Request $request)
     |
     */
 
-    $consultaPedidosDoMes =
-        \App\Hospede::where(
-            'user_id',
-            $usuario->id
-        )
-        ->where(
-            'id',
-            '<>',
-            $pedidoAtual->id
-        )
-        ->whereYear(
-            'data_inicio',
-            $dataInicio->year
-        )
-        ->whereMonth(
-            'data_inicio',
-            $dataInicio->month
-        );
-
-    $pedidosDoMes =
-        (clone $consultaPedidosDoMes)->count();
-
-    $pedidosCampingMotorhome =
-        (clone $consultaPedidosDoMes)
-            ->whereIn(
-                'tipo_und_id',
-                [11, 12]
-            )
-            ->count();
-
-    $tipoCampingMotorhome = in_array(
-        (int) $request->tipo,
-        [11, 12],
-        true
+    $erroCota = \App\Services\LimiteMensalPedidos::mensagem(
+        (int) $usuario->id, $dataInicio, (int) $request->tipo,
+        $possuiAltaTemporada, 1, $pedidoAtual->id
     );
 
-    /*
-    |--------------------------------------------------------------------------
-    | Limite de Camping/Motor-Home
-    |--------------------------------------------------------------------------
-    */
-
-    if ($tipoCampingMotorhome) {
-        if ($pedidosCampingMotorhome >= 2) {
-            return redirect()
-                ->back()
-                ->withInput()
-                ->withErrors([
-                    'tipo' =>
-                        'Você já alcançou o limite de 2 pedidos '
-                        . 'para Camping e/ou Motor-Home neste mês.',
-                ]);
-        }
-    } else {
-        /*
-        |--------------------------------------------------------------------------
-        | Limite conforme a temporada
-        |--------------------------------------------------------------------------
-        */
-
-        $limiteMensal = $possuiAltaTemporada
-            ? (int) $quantidadeReservas->reservas
-            : (int) $quantidadeReservas
-                ->qnt_reservas_baixa_temporada;
-
-        if ($pedidosDoMes >= $limiteMensal) {
-            return redirect()
-                ->back()
-                ->withInput()
-                ->withErrors([
-                    'peridoinicial' =>
-                        'Você já alcançou o limite de '
-                        . $limiteMensal
-                        . ' pedido(s) para esse mês.',
-                ]);
-        }
+    if ($erroCota !== null) {
+        return redirect()->back()
+            ->withInput()
+            ->withErrors(['peridoinicial' => $erroCota]);
     }
 
     /*
@@ -1821,9 +1754,9 @@ public function gravaEdicao(Request $request)
         ])->withInput();
     }
 
-    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + ((int) $request->criancas > 0 ? 1 : 0)) {
+    if ((int) $request->adultos > $capacidadeMaxima || $totalHospedes > $capacidadeMaxima + min((int) $request->criancas, 2)) {
         return redirect()->back()->withErrors([
-            'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de 1 criança de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
+            'adultos' => 'O número de hóspedes excede o limite desta unidade (' . $capacidadeMaxima . ' pessoas, com tolerância de até 2 crianças de até 6 anos). Reduza os ocupantes ou selecione outra unidade.',
         ])->withInput();
     }
 
@@ -1990,7 +1923,7 @@ public function gravaEdicao(Request $request)
             ]);
     }
 
-    $diasHospedagem = $dataInicio->diffInDays(
+    $diasHospedagem = (int) $dataInicio->diffInDays(
         $dataTermino
     );
 
@@ -2186,34 +2119,8 @@ public function gravaEdicao(Request $request)
     |
     */
 
-    $pedidoDuplicado = \App\Hospede::where(
-            'user_id',
-            $usuario->id
-        )
-        ->where(
-            'id',
-            '<>',
-            $hospedagem->id
-        )
-        ->whereDate(
-            'data_inicio',
-            $dataInicio->format('Y-m-d')
-        )
-        ->whereDate(
-            'data_termino',
-            $dataTermino->format('Y-m-d')
-        )
-        ->exists();
-
-    if ($pedidoDuplicado) {
-        return redirect()
-            ->back()
-            ->withInput()
-            ->withErrors([
-                'peridoinicial' =>
-                    'Você já possui outro pedido para esse mesmo período.',
-            ]);
-    }
+    // A duplicidade da alta temporada e revalidada apos classificar as diarias,
+    // dentro da transacao com bloqueio, antes de gravar o pedido.
 
     /*
     |--------------------------------------------------------------------------
@@ -2459,69 +2366,15 @@ public function gravaEdicao(Request $request)
             ->withInput();
     }
 
-    $consultaPedidosDoMes = \App\Hospede::where(
-            'user_id',
-            $usuario->id
-        )
-        ->where(
-            'id',
-            '<>',
-            $hospedagem->id
-        )
-        ->whereYear(
-            'data_inicio',
-            $dataInicio->year
-        )
-        ->whereMonth(
-            'data_inicio',
-            $dataInicio->month
-        );
-
-    $pedidosDoMes =
-        (clone $consultaPedidosDoMes)->count();
-
-    $pedidosCampingMotorhome =
-        (clone $consultaPedidosDoMes)
-            ->whereIn(
-                'tipo_und_id',
-                [11, 12]
-            )
-            ->count();
-
-    $tipoCampingMotorhome = in_array(
-        (int) $request->tipo,
-        [11, 12],
-        true
+    $erroCota = \App\Services\LimiteMensalPedidos::mensagem(
+        (int) $usuario->id, $dataInicio, (int) $request->tipo,
+        $possuiAltaTemporada, 1, $hospedagem->id
     );
 
-    if ($tipoCampingMotorhome) {
-        if ($pedidosCampingMotorhome >= 2) {
-            return redirect()
-                ->back()
-                ->withInput()
-                ->withErrors([
-                    'tipo' =>
-                        'Você já alcançou o limite de 2 pedidos '
-                        . 'para Camping e/ou Motor-Home neste mês.',
-                ]);
-        }
-    } else {
-        $limiteMensal = $possuiAltaTemporada
-            ? (int) $quantidadeReservas->reservas
-            : (int) $quantidadeReservas
-                ->qnt_reservas_baixa_temporada;
-
-        if ($pedidosDoMes >= $limiteMensal) {
-            return redirect()
-                ->back()
-                ->withInput()
-                ->withErrors([
-                    'peridoinicial' =>
-                        'Você já alcançou o limite de '
-                        . $limiteMensal
-                        . ' pedido(s) para esse mês.',
-                ]);
-        }
+    if ($erroCota !== null) {
+        return redirect()->back()
+            ->withInput()
+            ->withErrors(['peridoinicial' => $erroCota]);
     }
 
     /*
@@ -2618,12 +2471,16 @@ public function gravaEdicao(Request $request)
                 $dataTermino,
                 $diasHospedagem,
                 $totalValorLiquido,
-                $valorTarifaComDesconto
+                $valorTarifaComDesconto,
+                $possuiAltaTemporada,
+                $quantidadeReservas
             ) {
                 /*
                  * Bloqueia o registro durante a atualização.
                  * Também confirma novamente o usuário e o status.
                  */
+
+                DB::table('user')->where('id', $usuario->id)->lockForUpdate()->first();
 
                 $registro = \App\Hospede::where(
                         'id',
@@ -2646,6 +2503,21 @@ public function gravaEdicao(Request $request)
                     throw new \RuntimeException(
                         'O pedido mudou de status e não pode mais ser editado.'
                     );
+                }
+
+                // Revalida a cota depois do bloqueio, dentro da transacao.
+                $erroCota = \App\Services\LimiteMensalPedidos::mensagem((int) $usuario->id, $dataInicio, (int) $request->tipo, $possuiAltaTemporada, (int) $quantidadeReservas->reservas, $hospedagem->id);
+                if ($erroCota !== null) {
+                    throw new \RuntimeException($erroCota);
+                }
+
+                if ($possuiAltaTemporada) {
+                    $erroDuplicado = \App\Services\LimiteMensalPedidos::mensagemDuplicidadeAlta(
+                        (int) $usuario->id, $dataInicio, $dataTermino, (int) $hospedagem->id
+                    );
+                    if ($erroDuplicado !== null) {
+                        throw new \RuntimeException($erroDuplicado);
+                    }
                 }
 
                 $registro->user_cpf =

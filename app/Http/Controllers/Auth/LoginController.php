@@ -24,6 +24,12 @@ class LoginController extends Controller
         $this->middleware('guest')->except('logout');
     }
 
+    /** Login uses CPF, not the Laravel UI default email field. */
+    public function username()
+    {
+        return 'cpf';
+    }
+
     protected function credentials(Request $request)
     {
         if (isset($request['cpf'])) {
@@ -121,7 +127,8 @@ class LoginController extends Controller
         }
 
         if ($user->hasRole('hospede')) {
-            return redirect('/hospede');
+            // Abre o dashboard após o login, mantendo o formulário de pedidos acessível pelo menu.
+            return redirect()->route('home');
         }
 
         if ($user->hasRole('precadastro')) {

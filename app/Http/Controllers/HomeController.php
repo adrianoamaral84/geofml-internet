@@ -13,7 +13,6 @@ use \App\Nivel;
 use Carbon\Carbon;
 use \App\Http\Controllers\Mail\MailController;
 use Illuminate\Support\Facades\Hash;
-use Laratrust;
 use Config;
 use App\UserDocumento;
 use Illuminate\Support\Facades\Storage;
@@ -34,7 +33,7 @@ class HomeController extends Controller
      */
     public function __construct()
     {
-         $this->middleware('auth')->except('solicitaacesso', 'pedido', 'reload', 'updatePassword', 'updatePasswordteste');
+         $this->middleware('auth')->except('solicitaacesso', 'pedido', 'updatePassword', 'updatePasswordteste');
     }
 
     /**
@@ -44,18 +43,120 @@ class HomeController extends Controller
      */
     public function index()
     {
-        
-        
-        $message = \App\Message::newMessage(Auth::user()->id);
-        $count = \App\Message::countMsg(Auth::user()->id);
-        //dd($count);
+        $usuario = Auth::user();
+        $hoje = Carbon::today();
+        $pedidos = \App\Hospede::where('user_id', $usuario->id)
+            ->with(['tipouh', 'status_hospedagem'])
+            ->orderBy('data_inicio')
+            ->get();
 
+        $resumo = [
+            'total' => $pedidos->count(),
+            'aguardando' => $pedidos->where('status', 0)->count(),
+            'aprovados' => $pedidos->where('status', 2)->count(),
+            'fila' => $pedidos->where('status', 7)->count(),
+        ];
 
-        $userCPF = Auth::user()->cpf;
-        //dd($userCPF);
-        $message = "teste";
+        $proximosPedidos = $pedidos->filter(function ($pedido) use ($hoje) {
+            return !in_array((int) $pedido->status, [1, 6], true)
+                && $pedido->data_termino
+                && Carbon::parse($pedido->data_termino)->startOfDay()->gte($hoje);
+        })->take(5);
 
-        return view('home', compact('userCPF', 'message', 'count'));
+        $pendencias = $pedidos->filter(function ($pedido) {
+            return in_array((int) $pedido->status, [3, 4, 5], true);
+        })->take(5);
+
+        $competencia = $hoje->copy()->startOfMonth();
+        $meses = collect();
+        for ($i = 0; $i < 3; $i++) {
+            $mes = $competencia->copy()->addMonthsNoOverflow($i);
+            $porMes = $pedidos->filter(function ($pedido) use ($mes) {
+                if (in_array((int) $pedido->status, [1, 6], true) || !$pedido->data_inicio) {
+                    return false;
+                }
+                $entrada = Carbon::parse($pedido->data_inicio);
+                return $entrada->year === $mes->year && $entrada->month === $mes->month;
+            });
+            $temporada = \App\Temporada::whereDate('data_inicio', '<=', $mes->toDateString())
+                ->whereDate('data_termino', '>=', $mes->toDateString())->first();
+            $alta = $temporada && (int) $temporada->tipo_temporada_id === 1;
+            $meses->push([
+                'titulo' => $mes->locale('pt_BR')->translatedFormat('F/Y'),
+                'chave' => $mes->format('Y-m'),
+                'alta' => $alta,
+                'temporada_definida' => (bool) $temporada,
+                'total' => $porMes->count(),
+                'limite' => $alta ? 1 : 2,
+            ]);
+        }
+
+        // Indicadores adicionais, calculados somente sobre os pedidos do usuário.
+        $proximaHospedagem = $proximosPedidos->first();
+        $diasParaHospedagem = $proximaHospedagem
+            ? max(0, (int) $hoje->diffInDays(Carbon::parse($proximaHospedagem->data_inicio)->startOfDay(), false))
+            : null;
+
+        $pedidosFinanceiros = $pedidos->filter(fn ($pedido) => !in_array((int) $pedido->status, [1, 6], true));
+        $financeiro = [
+            'total' => round((float) $pedidosFinanceiros->sum(fn ($p) => (float) ($p->valor ?? 0)), 2),
+            'pago' => round((float) $pedidosFinanceiros->sum(fn ($p) => (float) ($p->valor_pago ?? 0)), 2),
+        ];
+        $financeiro['restante'] = max(0, round($financeiro['total'] - $financeiro['pago'], 2));
+
+        $alertas = collect();
+        if ((int) ($usuario->indeterminado ?? 0) !== 1 && !empty($usuario->validade)) {
+            $validade = Carbon::parse($usuario->validade)->startOfDay();
+            if ($validade->lte($hoje->copy()->addDays(30))) {
+                $alertas->push([
+                    'titulo' => $validade->lt($hoje) ? 'Documento vencido' : 'Documento próximo do vencimento',
+                    'descricao' => 'Confira a validade do seu documento no cadastro.',
+                    'url' => route('profile'),
+                ]);
+            }
+        }
+        foreach ($pendencias as $pedido) {
+            $alertas->push([
+                'titulo' => optional($pedido->status_hospedagem)->status ?? 'Pendência de hospedagem',
+                'descricao' => 'Consulte a solicitação com entrada em ' . Carbon::parse($pedido->data_inicio)->format('d/m/Y') . '.',
+                'url' => route('hospede.meupedido', ['id' => Crypt::encrypt($pedido->id)]),
+            ]);
+        }
+        if ($proximaHospedagem && $diasParaHospedagem === 0) {
+            $alertas->push([
+                'titulo' => 'Hospedagem com entrada hoje',
+                'descricao' => 'Confira as orientações de sua solicitação.',
+                'url' => route('hospede.meupedido', ['id' => Crypt::encrypt($proximaHospedagem->id)]),
+            ]);
+        }
+
+        // Mini calendário: somente datas das solicitações, sem presumir disponibilidade.
+        $calendarioInicio = $hoje->copy()->startOfMonth();
+        $calendarioDias = collect();
+        for ($dia = 0; $dia < $calendarioInicio->daysInMonth; $dia++) {
+            $data = $calendarioInicio->copy()->addDays($dia);
+            $reservasDoDia = $pedidos->filter(function ($pedido) use ($data) {
+                return !in_array((int) $pedido->status, [1, 6], true)
+                    && $pedido->data_inicio && $pedido->data_termino
+                    && Carbon::parse($pedido->data_inicio)->startOfDay()->lte($data)
+                    && Carbon::parse($pedido->data_termino)->startOfDay()->gt($data);
+            });
+            $calendarioDias->push([
+                'dia' => $data->day,
+                'data' => $data->format('d/m/Y'),
+                'total' => $reservasDoDia->count(),
+                'pedidos' => $reservasDoDia->map(fn ($p) => ['id' => $p->id, 'tipo' => optional($p->tipouh)->descricao ?? 'Hospedagem'])->values()->all(),
+                'aprovados' => $reservasDoDia->where('status', 2)->count(),
+                'espera' => $reservasDoDia->where('status', 7)->count(),
+            ]);
+        }
+        $calendarioOffset = $calendarioInicio->dayOfWeek;
+        $calendarioTitulo = $calendarioInicio->locale('pt_BR')->translatedFormat('F/Y');
+
+        $count = \App\Message::countMsg($usuario->id);
+        $mensagens = \App\Message::newMessage($usuario->id)->take(3);
+
+        return view('home', compact('usuario', 'resumo', 'proximosPedidos', 'pendencias', 'meses', 'count', 'mensagens', 'proximaHospedagem', 'diasParaHospedagem', 'financeiro', 'alertas', 'calendarioDias', 'calendarioOffset', 'calendarioTitulo'));
     }
 
     public function logout(Request $request){
@@ -65,38 +166,32 @@ class HomeController extends Controller
         
     }
 
-    public function administrador(){
-
-        $message = \App\Message::newMessage(Auth::user()->id);
-        $count = \App\Message::countMsg(Auth::user()->id);
-        //dd($count);
-
-
-        $userCPF = Auth::user()->cpf;
-       
-        return view('home', compact('userCPF', 'message', 'count'));
+    public function administrador()
+    {
+        return $this->index();
     }
+
     public function homehome()
     {
         
         
-        if(Laratrust::hasRole('administrador_especial')) {
+        if(Auth::user()->hasRole('administrador_especial')) {
             //dd('ADMIN');
             return redirect('/admin');
         }
-        if(Laratrust::hasRole('administrador_geral')) {
+        if(Auth::user()->hasRole('administrador_geral')) {
             //dd('USER');
             return redirect('/admin');
         }
-        if(Laratrust::hasRole('atendente')) {
+        if(Auth::user()->hasRole('atendente')) {
             //dd('USER');
             return redirect('/atendente');
         }
-        if(Laratrust::hasRole('hospede')) {
+        if(Auth::user()->hasRole('hospede')) {
             //dd('USER');
             return redirect('/hospede');
         }
-        if(Laratrust::hasRole('precadastro')) {
+        if(Auth::user()->hasRole('precadastro')) {
         
         return redirect()->route('precadastro');
           //dd('pre');
@@ -749,13 +844,7 @@ class HomeController extends Controller
     {    
         return view('pedido.home');
     }
-
-    public function reload(){
-        return response()->json(['captcha'=> captcha_img()]);
-    }
-
-
-    public function updatePassword(Request $request)
+public function updatePassword(Request $request)
 {
 
         //dd($request->all());

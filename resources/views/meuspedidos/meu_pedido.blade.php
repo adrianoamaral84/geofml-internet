@@ -118,6 +118,100 @@
 
 </div>
 <section class="section">
+    <style>
+.pedido-progresso { background:#fff;border:1px solid #e2e9ef;border-radius:12px;padding:18px 22px 14px;margin-bottom:20px;box-shadow:0 2px 10px rgba(29,52,75,.04); }
+.pedido-progresso-topo { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px; }
+.pedido-progresso h4 { font-size:17px;color:#33495e;margin:0;font-weight:600; }
+.pedido-progresso .situacao {font-size:12px;background:#eaf3ff;border:1px solid #cfe1f8;color:#245c92;border-radius:20px;padding:5px 11px;font-weight:600;}
+.pedido-progresso .situacao.interrompido {background:#fff0ef;border-color:#f2cecb;color:#a3443b;}
+.pedido-progresso .situacao.espera {background:#fff8e7;border-color:#e9d8a8;color:#856215;}
+.pedido-progresso .etapas-rolagem {width:100%;overflow-x:auto;padding:5px 0 9px;}
+.pedido-progresso ol {list-style:none;padding:0;margin:0;display:flex;min-width:760px;}
+.pedido-progresso li {flex:1;text-align:center;position:relative;min-width:95px;padding:0 3px;}
+.pedido-progresso li:not(:last-child)::after {content:'';position:absolute;height:3px;background:#dbe3ea;left:calc(50% + 18px);right:calc(-50% + 18px);top:15px;z-index:0;}
+.pedido-progresso li.concluido:not(:last-child)::after {background:#55b785;}
+.pedido-progresso .bolinha {position:relative;z-index:1;margin:0 auto 9px;width:33px;height:33px;border-radius:50%;display:flex;justify-content:center;align-items:center;font-size:13px;font-weight:700;color:#8796a5;background:#f4f7fa;border:2px solid #d5dfe7;}
+.pedido-progresso .concluido .bolinha {color:#fff;background:#36a36b;border-color:#36a36b;}
+.pedido-progresso .negado .bolinha {background:#fce8e7;border-color:#c94a4a;color:#ba3535;box-shadow:0 0 0 4px rgba(201,74,74,.09);}
+.pedido-progresso .negado .nome-etapa {color:#a43737;font-weight:700;}
+.pedido-progresso .esperando .bolinha {background:#fff4d8;border-color:#d6a23d;color:#926716;}
+.pedido-progresso .esperando .nome-etapa {color:#926716;font-weight:700;}
+.pedido-progresso .cancelado .bolinha {background:#fce8e7;border-color:#c94a4a;color:#ba3535;}
+.pedido-progresso .cancelado .nome-etapa {color:#a43737;font-weight:700;}
+.pedido-progresso .atual .bolinha {background:#e9f2ff;border-color:#3986d4;color:#2368a8;box-shadow:0 0 0 4px rgba(57,134,212,.10);}
+.pedido-progresso .nome-etapa {font-size:12px;color:#758393;line-height:1.3;font-weight:500;}
+.pedido-progresso .atual .nome-etapa,.pedido-progresso .concluido .nome-etapa {color:#344b60;font-weight:700;}
+.pedido-progresso .resumo {background:#f4f8fc;border-radius:7px;padding:11px 13px;color:#4b6075;font-size:13px;margin:9px 0 0;}
+.pedido-progresso .resumo.interrompido {background:#fff2f1;color:#973f36;}
+.pedido-progresso .resumo.espera {background:#fff8e9;color:#806017;}
+@media(max-width:767px){.pedido-progresso{padding:15px;}.pedido-progresso ol{min-width:760px;}}
+</style>
+@php
+    // O status é a situação atual, não uma sequência numérica de etapas.
+    $statusLinha = (int) $hospedagem->status;
+    // O campo checkin controla a etapa: 1 = entrada, 2 = saída.
+    $estadoCheckin = (int) $hospedagem->checkin;
+    $temCheckin = in_array($estadoCheckin, [1, 2], true);
+    $temCheckout = $estadoCheckin === 2;
+    $interrompido = in_array($statusLinha, [1, 6], true);
+    $filaEspera = $statusLinha === 7;
+    $situacaoTexto = optional($hospedagem->status_hospedagem)->status ?? 'Em acompanhamento';
+    $indiceEtapa = [0 => 1, 3 => 2, 5 => 3, 4 => 4, 2 => 5][$statusLinha] ?? 1;
+    if ($statusLinha === 2 && $temCheckin) $indiceEtapa = 6;
+    if ($statusLinha === 2 && $temCheckout) $indiceEtapa = 7;
+    $etapasLinha = ['Pedido enviado','Aprovação','Pagamento','Comprovante','Liberação','Aprovado','Check-in','Check-out'];
+    $orientacoes = [
+        0 => 'Seu pedido foi recebido e está aguardando análise da administração.',
+        3 => 'A solicitação foi aceita. Siga as orientações de pagamento disponíveis nos detalhes do pedido.',
+        5 => 'Envie o comprovante de pagamento para que a administração possa dar continuidade à reserva.',
+        4 => 'O comprovante foi encaminhado. Aguarde a liberação da unidade pela administração.',
+        2 => 'Sua unidade foi liberada. Confira as orientações e a data prevista para o check-in.',
+        7 => 'O pedido está na fila de espera. Acompanhe as atualizações da administração.',
+        1 => 'Seu pedido foi negado. Consulte os detalhes ou entre em contato com a administração.',
+        6 => 'Este pedido foi cancelado pelo usuário.',
+    ];
+    $orientacaoLinha = $orientacoes[$statusLinha] ?? 'Acompanhe as próximas atualizações do pedido.';
+    if ($statusLinha === 2 && $temCheckin) {
+        $orientacaoLinha = 'Check-in realizado'
+            . ($hospedagem->checkin_at ? ' em '.\Carbon\Carbon::parse($hospedagem->checkin_at)->format('d/m/Y H:i') : '')
+            . '.';
+    }
+    if ($statusLinha === 2 && $temCheckout) {
+        $orientacaoLinha = 'Check-out realizado'
+            . ($hospedagem->checkout_at ? ' em '.\Carbon\Carbon::parse($hospedagem->checkout_at)->format('d/m/Y H:i') : '')
+            . '.';
+    }
+@endphp
+<div class="pedido-progresso" aria-label="Acompanhamento da hospedagem">
+    <div class="pedido-progresso-topo">
+        <h4><i class="fas fa-route" aria-hidden="true"></i> Acompanhamento do pedido</h4>
+        <span class="situacao {{ $interrompido ? 'interrompido' : ($filaEspera ? 'espera' : '') }}">{{ $situacaoTexto }}</span>
+    </div>
+    <div class="etapas-rolagem" role="region" aria-label="Etapas do pedido" tabindex="0">
+        <ol>
+            @foreach($etapasLinha as $indice => $nome)
+                @php
+                    // Etapas anteriores são progresso inferido do fluxo informado; não representam datas auditadas.
+                    $concluido = !$interrompido && !$filaEspera && $indice < $indiceEtapa;
+                    $atual = !$interrompido && !$filaEspera && $indice === $indiceEtapa;
+                    if ($interrompido || $filaEspera) $concluido = $indice === 0;
+                    $negadoNaEtapa = $statusLinha === 1 && $indice === 1;
+                    $filaNaEtapa = $filaEspera && $indice === 1;
+                    $canceladoNaEtapa = $statusLinha === 6 && $indice === 1;
+                    $classeEtapa = $negadoNaEtapa ? 'negado' : ($filaNaEtapa ? 'esperando' : ($canceladoNaEtapa ? 'cancelado' : ($concluido ? 'concluido' : ($atual ? 'atual' : ''))));
+                @endphp
+                <li class="{{ $classeEtapa }}" @if($atual || $negadoNaEtapa || $filaNaEtapa || $canceladoNaEtapa) aria-current="step" @endif>
+                    <span class="bolinha">{{ $negadoNaEtapa || $canceladoNaEtapa ? '✕' : ($filaNaEtapa ? '!' : ($concluido ? '✓' : ($indice + 1))) }}</span>
+                    <div class="nome-etapa">{{ $nome }}</div>
+                </li>
+            @endforeach
+        </ol>
+    </div>
+    <p class="resumo {{ $interrompido ? 'interrompido' : ($filaEspera ? 'espera' : '') }}">
+        <strong>{{ $interrompido || $filaEspera ? $situacaoTexto : 'Próxima orientação' }}:</strong> {{ $orientacaoLinha }}
+    </p>
+</div>
+
     <div class="row sameheight-container">
         <div class="col-12">
 
@@ -564,11 +658,11 @@
  
                         @if($hospedagem->status == 2)
                          @if($hospedagem->checkin_at != null)
-                         @if($hospedagem->checkin == 1)
+                         @if(in_array((int) $hospedagem->checkin, [1, 2], true))
 
                          <div class="form-group col-sm-12 col-md-3 col-lg-3">                  
 
-                            <label class="control-label">{{ __('Valor Restante') }}<font color="red"> até o momento </font></label>
+                            <label class="control-label">{{ __('Valor Restante') }}<font color="red"> @if($hospedagem->checkin == 1) até o momento @else após o check-out @endif </font></label>
                             <input type="text" class="form-control boxed @error('valor') is-invalid @enderror" value="{{ number_format( $hospedagem->valor_restante, 2, ',', '.' )}}" name="valorrestante" id="valorrestante" required autofocus readonly onpaste="return false;">
 
                             @error('valor')
@@ -768,7 +862,7 @@
                                     @endif
                                   
                                     @if($hospedagem->status == 2)
-                                    @if($hospedagem->checkin == 1)
+                                    @if(in_array((int) $hospedagem->checkin, [1, 2], true))
                                     @if($valorPagarRestante > 0)
                                     @role('atendente|administrador_geral|auxiliar_administrador_geral')
                                     <a class="btn btn-success" style="color: white;" target="_blank" title="Realizar Pagamento Restante" onClick="myFunction2()">

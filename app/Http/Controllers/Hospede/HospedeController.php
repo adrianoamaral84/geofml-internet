@@ -60,42 +60,58 @@ class HospedeController extends Controller
     
     }
 
-    public function checkout($id, $hospede){
+    public function checkout($id, $hospede)
+    {
+        date_default_timezone_set('America/Sao_Paulo');
 
+        $id = Crypt::decrypt($id);
+        $hospede = Crypt::decrypt($hospede);
 
-    date_default_timezone_set('America/Sao_Paulo');
-    $id = Crypt::decrypt($id);
-    $hospede = Crypt::decrypt($hospede);
-    //dd($hospede);
-    
+        // Mantém a verificação existente dos produtos vinculados ao checkout.
+        $carrinhoCount = \App\CheckOut::where('hospedagem_id', $id)
+            ->where('usuario_id', $hospede)
+            ->count();
 
-    // Verifica Pendencias
-    $carrinhoCount = \App\CheckOut::where('hospedagem_id', $id)
-    ->where('usuario_id', $hospede)
-    ->count();
-    
-    if($carrinhoCount > 0){
-        //\Session::flash('message', ['msg'=>"Existe Produtos no carrinho!", 'class'=>'danger']);
-        //return redirect()->back();
+        $hora = date('Y-m-d H:i:s');
+
+        DB::transaction(function () use ($id, $hora) {
+            $hospedagem = \App\Hospede::where('id', $id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // Não registra nem recalcula novamente um checkout já concluído.
+            if ($hospedagem->checkout_at) {
+                return;
+            }
+
+            $hospedagem->checkin = 2;
+            $hospedagem->checkout_user_id = Auth::user()->id;
+            $hospedagem->checkout_at = $hora;
+            $hospedagem->save();
+
+            /*
+             * Finaliza o cálculo usando a data e hora reais da saída.
+             * Preserva entrada antecipada, tolerância, saída após o limite,
+             * tarifas por temporada e desconto Mecenas sem reaplicá-lo.
+             */
+            $calculo = app(\App\Services\CalculoHospedagemService::class)
+                ->calcular($hospedagem);
+
+            $hospedagem->qntdiarias = $calculo['dias'];
+            $hospedagem->valor = $calculo['valor_total'];
+            $hospedagem->valor_restante = $calculo['valor_restante'];
+            $hospedagem->save();
+        });
+
+        \Session::flash('message', [
+            'msg' => 'Check-Out realizado com sucesso!',
+            'class' => 'success',
+        ]);
+
+        return redirect()->route('checkOut');
     }
 
-    //dd($carrinhoCount);
-    
-    $hora = date("Y-m-d H:i:s");
-    $hospedagem = \App\Hospede::findOrFail($id);
-    //dd($hospedagem);
-    $hospedagem->checkin = 2;
-    $hospedagem->checkout_user_id = Auth::user()->id;
-    $hospedagem->checkout_at = $hora;
-    $hospedagem->update();
-
-    \Session::flash('message', ['msg'=>"Check-Out realizado com sucesso!", 'class'=>'success']);
-    return redirect()->route('checkOut');
-    //return redirect()->back();
-    //dd($hospedagem); 
-    
-    }
-       public function index(){
+    public function index(){
 
 /*
        Carbon::setTestNow(
@@ -4852,20 +4868,36 @@ if ($mesAtual == 12) {
 
     }
 
-    public function meuspedidos(){
+    public function meuspedidos()
+    {
+        $filtroStatus = request()->query('status');
+        $statusPermitidos = ['0', '1', '2', '3', '4', '5', '6', '7'];
+        $filtroStatus = in_array((string) $filtroStatus, $statusPermitidos, true) ? (int) $filtroStatus : null;
 
-       
-        $consulta = \App\Hospede::where('user_id', Auth::user()->id)
-        ->orderBy('id', 'DESC')
-        ->with('tipouh')
-        ->paginate(20);
-        
-        //dd($consulta);
+        $query = \App\Hospede::where('user_id', Auth::id())
+            ->with(['tipouh', 'status_hospedagem']);
+        if ($filtroStatus !== null) {
+            $query->where('status', $filtroStatus);
+        }
+        $mesFiltro = request()->query('mes');
+        if (is_string($mesFiltro) && preg_match('/^\\d{4}-(0[1-9]|1[0-2])$/', $mesFiltro)) {
+            $query->whereYear('data_inicio', (int) substr($mesFiltro, 0, 4))
+                ->whereMonth('data_inicio', (int) substr($mesFiltro, 5, 2));
+        } else {
+            $mesFiltro = null;
+        }
+        $categoriaFiltro = request()->query('categoria');
+        if ($categoriaFiltro === 'camping') {
+            $query->whereIn('tipo_und_id', [11, 12]);
+        } elseif ($categoriaFiltro === 'comum') {
+            $query->whereNotIn('tipo_und_id', [11, 12]);
+        } else {
+            $categoriaFiltro = null;
+        }
+        $consulta = $query->orderBy('id', 'DESC')->paginate(20)->withQueryString();
 
-        return view('meuspedidos.index', compact('consulta'));
-
+        return view('meuspedidos.index', compact('consulta', 'filtroStatus', 'mesFiltro', 'categoriaFiltro'));
     }
-
 
 public function meuspedido($id)
     {
@@ -4873,7 +4905,7 @@ public function meuspedido($id)
 
     $id = Crypt::decrypt($id);
 
-    $hospedagem = \App\Hospede::with('user')->findOrFail($id);
+    $hospedagem = \App\Hospede::with('user')->where('user_id', Auth::id())->findOrFail($id);
 
     $cancelar = Auth::user()->id === $hospedagem->user->id ? 1 : 0;
 
@@ -4892,8 +4924,9 @@ public function meuspedido($id)
     $CheckInAntecipado = false;
     $CheckOutAtrasado = false;
     $valorPagarRestante = 0;
+    $calculo = null;
 
-    if ($hospedagem->checkin_at != null && $hospedagem->checkin == 1) {
+    if ($hospedagem->checkin_at != null && in_array((int) $hospedagem->checkin, [1, 2], true)) {
 
         $calculoService = new \App\Services\CalculoHospedagemService();
 
@@ -4919,7 +4952,8 @@ public function meuspedido($id)
         'arquivo',
         'cancelar',
         'hoje',
-        'valorPagarRestante'
+        'valorPagarRestante',
+        'calculo'
     ));
 }
     public function meuspedido_OLD($id){

@@ -12,6 +12,7 @@ use Carbon\Carbon;
 use DateTime;
 use DateInterval;
 use Illuminate\Support\Facades\DB;
+use App\Services\CalculoHospedagemService;
 
 
 class PagamentoController extends Controller
@@ -181,232 +182,247 @@ class PagamentoController extends Controller
 
     dd($httpCode, $dados);
 }
-  public function processaPagamentoRestante($id, $restante)
-    {
-         
+  public function processaPagamentoRestante($id, $restante = null)
+{
+    $hospedagemId = Crypt::decrypt($id);
 
-           
-            date_default_timezone_set('America/Sao_Paulo');
-            
-            $id = Crypt::decrypt($id);
-            $hospedagem = \App\Hospede::findOrFail($id);
-            
-            
-            $pagamentoAtual = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
-    ->where('tipo', 'pagamento_restante')
-    ->orderBy('id', 'desc')
-    ->first();
+    $hospedagem = \App\Hospede::with('user')->findOrFail($hospedagemId);
 
-if ($pagamentoAtual) {
-
-    if (in_array($pagamentoAtual->situacao, ['CRIADO', 'INICIADO'])) {
-        \Session::flash('message', [
-            'msg' => 'Já existe um pagamento restante em aberto. Consulte a situação antes de gerar outro.',
-            'class' => 'warning'
+    if (
+        (int) Auth::id() !== (int) $hospedagem->user_id &&
+        !$this->usuarioPodeGerenciarHospedagem()
+    ) {
+        Log::warning('Tentativa de gerar pagamento para hospedagem de outro usuário.', [
+            'usuario_id' => Auth::id(),
+            'hospedagem_id' => $hospedagem->id,
         ]);
 
-        return redirect()->back();
+        abort(403);
     }
 
-    if (in_array($pagamentoAtual->situacao, ['CONCLUIDO', 'PAGO', 'PAGAMENTO_CONCLUIDO'])) {
-        \Session::flash('message', [
-            'msg' => 'Pagamento restante já foi confirmado.',
-            'class' => 'success'
-        ]);
+    /*
+     * Não reutiliza a proximaUrl de uma sessão anterior.
+     * Ao fechar a janela do PagTesouro sem concluir, essa URL pode ficar inválida.
+     * Nesse caso, a cobrança anterior é marcada como substituída e uma nova sessão
+     * é criada no PagTesouro.
+     */
+    $pagamentoAtual = \App\Pagamento::where('hospedagem_id', $hospedagem->id)
+        ->where('tipo', 'pagamento_restante')
+        ->orderByDesc('id')
+        ->first();
 
-        return redirect()->back();
+    if ($pagamentoAtual && in_array($pagamentoAtual->situacao, ['CRIADO', 'INICIADO'], true)) {
+        $pagamentoAtual->situacao = 'SUBSTITUIDO';
+        $pagamentoAtual->save();
     }
+
+    if ($pagamentoAtual && in_array(
+        $pagamentoAtual->situacao,
+        ['CONCLUIDO', 'PAGO', 'PAGAMENTO_CONCLUIDO'],
+        true
+    )) {
+        return response('O pagamento restante já foi confirmado. Esta janela pode ser fechada.', 200);
+    }
+
+    /* O valor recebido pela URL é ignorado; o servidor sempre recalcula. */
+    $calculo = app(CalculoHospedagemService::class)->calcular($hospedagem);
+    $valorRestante = round((float) $calculo['valor_restante'], 2);
+
+
+    if ($valorRestante <= 0) {
+        return response('Não há valor restante para pagamento. Esta janela pode ser fechada.', 200);
+    }
+
+    
+
+    $hospedagem->qntdiarias = $calculo['dias'];
+$hospedagem->valor = $calculo['valor_total'];
+$hospedagem->valor_restante = $valorRestante;
+$hospedagem->save();
+
+/*
+ * Simulador local do pagamento restante.
+ */
+if (config('services.pagtesouro.modo_teste')) {
+    $pagamento = new \App\Pagamento();
+
+    $pagamento->idPagamento =
+        'TESTE-RESTANTE-' . strtoupper(uniqid());
+
+    $pagamento->proximaUrl = '#';
+    $pagamento->hospedagem_id = $hospedagem->id;
+    $pagamento->tipo = 'pagamento_restante';
+    $pagamento->situacao = 'CRIADO';
+    $pagamento->valor = $valorRestante;
+    $pagamento->save();
+
+    $pagamento->proximaUrl = route(
+        'pagamento.simulador',
+        [
+            'id' => Crypt::encrypt($pagamento->id),
+        ]
+    );
+
+    $pagamento->save();
+
+    return redirect()->to($pagamento->proximaUrl);
 }
 
-           
-
-            $dataInicioPedido   = $hospedagem->data_inicio;
-            $dataFimPedido      = $hospedagem->data_termino;
-
-           
-
-            $diasBanco = DB::select("SELECT DATEDIFF(NOW(), checkin_at) AS DIFERENCA_DIAS FROM hospedagem
-            WHERE id = $id");
-            
-            
-            $dataCheckIn = $hospedagem->checkin_at;
-            $dataCheckIn = new DateTime($dataCheckIn);
-
-            $dataCheckInParaCobrar = $dataCheckIn->format('Y-m-d');
-            
-            $dataCheckIna       =   $dataCheckIn->format('H:i:s');
-            $dataCheckInToTime  =   strtotime($dataCheckIna);           
-            
-
-            $DataEntradaUH = $dataCheckIn->format('Y-m-d');
-           
+/*
+ * Somente produção/homologação.
+ */
+$pagtesouro = \App\PagTesouro::findOrFail(
+    config('services.pagtesouro.config_id')
+);
 
 
-            $hoje = date("Y-m-d H:i:s");
-            $hoje = new DateTime($hoje);
-            $hojeData = $hoje->format('Y-m-d');
-            $hojeHoras = date("H:i:s");
-            $hojeHorasToTime = strtotime($hojeHoras);
-            $data_fim = $hoje;
-
-            
-            
-            $horarios = \App\Horario::first();
-            $HorarioEntrada = $horarios->entrada;
-            $HorarioEntrada = new DateTime($HorarioEntrada);
-            $HorarioEntradaTolerancia = $HorarioEntrada->sub(new DateInterval('PT'.$horarios->tolerancia.'H'));
-
-            $HorarioEntradaTolerancia = $HorarioEntrada->format('H:i:s');
-            $HorarioEntradaToleranciaToTime = strtotime($HorarioEntradaTolerancia);
-
-            
-            $HorarioSaida = $horarios->saida;
-            $HorarioSaida = new DateTime($HorarioSaida);
-            $HorarioSaidaTolerancia = $HorarioSaida->add(new DateInterval('PT'.$horarios->tolerancia.'H'));
-            
-            $HorarioSaidaTolerancia = $HorarioSaida->format('H:i:s');
-            $HorarioSaidaToleranciaToTime = strtotime($HorarioSaidaTolerancia);
-            
-            // Resgata diferença entre as datas
-            $dateInterval = $dataCheckIn->diff($hoje);
-            $dias = $dateInterval->days;
-            
-            
-
-            $tarifa = $hospedagem->valorTarifaComDesconto();
-            foreach ($diasBanco as $key => $value) {
-                $diasBanco = $value->DIFERENCA_DIAS;
-            }
-            
-
-            if($diasBanco == 1){
-                $restante = 0;
-            }
-
-           
-
-            if(strtotime($dataInicioPedido) < strtotime($hojeData) and strtotime($dataFimPedido) > strtotime($hojeData)){
-                
-                
-                //DENTRO DO PERIODO DE RESERVA NAO COBRA TAXA
-                $CobrarDiariaExtra = false;
-              
-            }else{
-
-                
-                //FORA DO PERIODO DE RESERVA COBRA TAXA
-                $CobrarDiariaExtra = true;
-
-            //  SE SAIR ANTES DO HORARIO ADICIONA UM DIA SAIDA  
-            if ($hojeHorasToTime >= $HorarioSaidaToleranciaToTime) {
-            //COBRAR MAIS UMA DIÁRIA
-
-            $restante = $restante + $tarifa;
-            $diasBanco = $diasBanco + 1;
-            }
-            
 
 
-            }
+//    $pagtesouro = \App\PagTesouro::findOrFail(2);
 
 
-            if(strtotime($dataInicioPedido) < strtotime($dataCheckInParaCobrar) and strtotime($dataFimPedido) > strtotime($dataCheckInParaCobrar)){
-               
-               
-            }else{
-                
-                 // SE ENTRAR ANTES DO HORARIO ADICIONA UM DIA ENTRADA   
-            if($dataCheckInToTime < $HorarioEntradaToleranciaToTime){
-            
-           $restante = $restante + $tarifa;
-           
-            if(!$diasBanco == 1){
-                $diasBanco = $diasBanco + 1;
-            
-            }                  
-            }
-            }
 
-            
 
-           
 
-           if ($restante <= 0) {
-    \Session::flash('message', [
-        'msg' => 'Não há valor restante para pagamento.',
-        'class' => 'info'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    //
+    $dataString = json_encode(
+        $this->prepareJsonPagamentoRestante($hospedagem, $valorRestante),
+        JSON_UNESCAPED_UNICODE
+    );
+
+    if ($dataString === false) {
+        Log::error('Falha ao codificar os dados do PagTesouro.', [
+            'hospedagem_id' => $hospedagem->id,
+            'json_error' => json_last_error_msg(),
+        ]);
+
+        return response('Não foi possível preparar os dados do pagamento.', 500);
+    }
+
+    $ch = curl_init($pagtesouro->url);
+    curl_setopt_array($ch, [
+        CURLOPT_CUSTOMREQUEST => 'POST',
+        CURLOPT_POSTFIELDS => $dataString,
+        CURLOPT_HTTPHEADER => [
+            'Accept: application/json',
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $pagtesouro->token,
+        ],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 20,
+        CURLOPT_TIMEOUT => 30,
+        // Em produção, mantenha a validação SSL ativada.
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_SSL_VERIFYPEER => true,
     ]);
 
-    return redirect()->back();
-}
-            
-           
-            $pagtesouro = \App\pagtesouro::where('id', 2)->first();
-            $jsonEnvio = $this->prepareJsonPagamentoRestante($hospedagem, $restante);
-            
-
-            $data_string = json_encode($jsonEnvio);
-
-            $timeout = 20;
-
-            $ch = curl_init($pagtesouro->url);            
-
-            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0);
-            //curl_setopt($ch, CURLOPT_PROXY_SSL_VERIFYPEER, 0);
-            //curl_setopt($ch, CURLOPT_PROXYUSERPWD, "LOGIN:SENHA");
-            //curl_setopt($ch, CURLOPT_PROXY, "http://proxy.11ct.eb.mil.br:3128");
-            curl_setopt($ch, CURLOPT_PROXY, "http://10.42.130.22:3128");
-
-            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, "POST");
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $data_string);
-            curl_setopt($ch, CURLOPT_HTTPHEADER, array('Content-Type: application/json', 'Authorization: Bearer ' . $pagtesouro->token));
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $timeout);
-            
-            
-            
-           $result = curl_exec($ch);
-
-if ($result === false) {
+    $resultadoApi = curl_exec($ch);
+    $erroCurl = curl_error($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    \Session::flash('message', [
-        'msg' => "Houve um erro ao enviar os dados para a API do PagTesouro!",
-        'class' => 'danger'
-    ]);
+    if ($resultadoApi === false) {
+        Log::error('Erro de comunicação com o PagTesouro.', [
+            'hospedagem_id' => $hospedagem->id,
+            'erro' => $erroCurl,
+        ]);
 
-    return redirect()->back();
-}
-
-curl_close($ch);
-            
-            
-            $result = json_decode($result);
-            foreach ($result as $key => $value) {
-               $mensagem = $value;
-            }
-            
-            if(isset($mensagem->descricao)){
-                     \Session::flash('message', ['msg'=>$mensagem->descricao, 'class'=>'danger']);                
-               return redirect()->back();
-            }
-
-            $pagamento = new \App\Pagamento();
-            $pagamento->idPagamento = $result->idPagamento;
-            $pagamento->proximaUrl = $result->proximaUrl;
-            $pagamento->hospedagem_id = $hospedagem->id;
-            $pagamento->tipo = 'pagamento_restante';
-            $pagamento->situacao = $result->situacao->codigo ?? null;
-            $pagamento->save();
-
-          
-            return redirect()->to($result->proximaUrl);        
-
-
+        return response('Erro ao comunicar com o PagTesouro.', 502);
     }
 
-public function processaRequisicao($id)
+    $resultado = json_decode($resultadoApi);
+
+    if (json_last_error() !== JSON_ERROR_NONE || !is_object($resultado)) {
+        Log::error('Resposta inválida do PagTesouro.', [
+            'hospedagem_id' => $hospedagem->id,
+            'http_code' => $httpCode,
+            'resposta' => $resultadoApi,
+        ]);
+
+        return response('O PagTesouro retornou uma resposta inválida.', 502);
+    }
+
+    if ($httpCode < 200 || $httpCode >= 300 || isset($resultado->codigo)) {
+        $mensagem = $resultado->descricao ?? 'Não foi possível gerar o pagamento no PagTesouro.';
+
+        Log::warning('PagTesouro recusou a geração do pagamento.', [
+            'hospedagem_id' => $hospedagem->id,
+            'http_code' => $httpCode,
+            'resposta' => $resultadoApi,
+        ]);
+
+        return response($mensagem, 422);
+    }
+
+    if (empty($resultado->idPagamento) || empty($resultado->proximaUrl)) {
+        return response('O PagTesouro não retornou os dados necessários do pagamento.', 502);
+    }
+
+    $pagamento = new \App\Pagamento();
+    $pagamento->idPagamento = $resultado->idPagamento;
+    $pagamento->proximaUrl = $resultado->proximaUrl;
+    $pagamento->hospedagem_id = $hospedagem->id;
+    $pagamento->tipo = 'pagamento_restante';
+    $pagamento->situacao = $resultado->situacao->codigo ?? 'CRIADO';
+    $pagamento->valor = $valorRestante;
+    $pagamento->save();
+
+    return redirect()->away($resultado->proximaUrl);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+private function usuarioPodeGerenciarHospedagem(): bool
+{
+    $usuario = Auth::user();
+
+    if (!$usuario || !method_exists($usuario, 'hasRole')) {
+        return false;
+    }
+
+    $perfisPermitidos = [
+        'atendente',
+        'administrador_geral',
+        'administrador',
+        'auxiliar_administrador_geral',
+    ];
+
+    foreach ($perfisPermitidos as $perfil) {
+        if ($usuario->hasRole($perfil)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+    public function processaRequisicao($id)
     {
         
            
@@ -796,18 +812,20 @@ $pagamento->save();
     public function prepareJsonPagamentoRestante($hospedagem, $restante)
     {
         
-        $codigo = \App\PagTesouro::all()->first(); 
+        $codigo = \App\PagTesouro::findOrFail(
+    config('services.pagtesouro.config_id')
+);
         $today = Carbon::now()->addDays(0);
         $vencimento = $today->format('dmY');
        
         return array(
-            "codigoServico" => $codigo->codservico,  
+            "codigoServico" => $codigo->codservico,
             "referencia" => "",
             "competencia" => "",
             "vencimento" => $vencimento,
             "cnpjCpf" => $hospedagem->user_cpf, // colocar o cpf do militar cadastrado
             "nomeContribuinte" =>  $hospedagem->user->name, // Colocar o nome do militar 
-            "valorPrincipal" =>  restante,
+            "valorPrincipal" =>  $restante,
             "valorDescontos" => "",
             "valorOutrasDeducoes" => "",
             "valorMulta" => "",
