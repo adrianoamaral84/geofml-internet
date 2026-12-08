@@ -17,10 +17,14 @@ class CalculoHospedagemService
 
         if (!$horarios) {
             throw new RuntimeException(
-                'Os horarios de entrada, saida e tolerancia nao estao configurados.'
+                'Os horários de entrada, saída e tolerância não estão configurados.'
             );
         }
 
+        /*
+         * A tarifa armazenada no pedido já contém o desconto aplicável
+         * (inclusive Mecenas). Não aplicar desconto novamente aqui.
+         */
         $valorTarifa = (float) $hospedagem->valorTarifaComDesconto();
         $tolerancia = (int) $horarios->tolerancia;
 
@@ -34,7 +38,29 @@ class CalculoHospedagemService
             $timezone
         )->startOfDay();
 
-        $diariasContratadas = $dataInicio->diffInDays($dataTermino);
+        /*
+         * No checkout antecipado, a data efetiva de saída substitui
+         * a data final originalmente contratada para o cálculo.
+         *
+         * Exemplo: reserva de 20 a 25, checkout no dia 24:
+         * 4 diárias (20, 21, 22 e 23).
+         *
+         * Sem checkout registrado, continua valendo o período contratado.
+         */
+        $checkoutAt = $hospedagem->checkout_at
+            ? Carbon::parse($hospedagem->checkout_at, $timezone)
+            : null;
+
+        $dataTerminoCalculo = $dataTermino->copy();
+
+        if (
+            $checkoutAt &&
+            $checkoutAt->copy()->startOfDay()->lt($dataTermino)
+        ) {
+            $dataTerminoCalculo = $checkoutAt->copy()->startOfDay();
+        }
+
+        $diariasContratadas = $dataInicio->diffInDays($dataTerminoCalculo);
 
         if ($diariasContratadas < 1) {
             $diariasContratadas = 1;
@@ -46,6 +72,10 @@ class CalculoHospedagemService
         $checkinAntecipado = false;
         $checkoutAtrasado = false;
 
+        /*
+         * ENTRADA ANTECIPADA
+         * Mantém integralmente a regra existente.
+         */
         if ($hospedagem->checkin_at) {
             $checkinAt = Carbon::parse(
                 $hospedagem->checkin_at,
@@ -73,19 +103,26 @@ class CalculoHospedagemService
             }
         }
 
-        $momentoFinal = $hospedagem->checkout_at
-            ? Carbon::parse($hospedagem->checkout_at, $timezone)
-            : Carbon::now($timezone);
+        /*
+         * SAÍDA APÓS O HORÁRIO / DATA
+         *
+         * Quando o checkout já foi registrado, usa seu horário real.
+         * Antes do checkout, mantém a apuração dinâmica pelo horário atual.
+         *
+         * A tolerância é aplicada sobre a data final efetiva do cálculo:
+         * a contratada ou a antecipada registrada no checkout.
+         */
+        $momentoFinal = $checkoutAt ?: Carbon::now($timezone);
 
-        $limiteCheckoutReserva = $dataTermino
+        $limiteCheckout = $dataTerminoCalculo
             ->copy()
             ->setTimeFromTimeString($horarios->saida)
             ->addHours($tolerancia);
 
-        if ($momentoFinal->gt($limiteCheckoutReserva)) {
+        if ($momentoFinal->gt($limiteCheckout)) {
             $checkoutAtrasado = true;
 
-            $extraSaida = $dataTermino->diffInDays(
+            $extraSaida = $dataTerminoCalculo->diffInDays(
                 $momentoFinal->copy()->startOfDay()
             );
 
@@ -103,14 +140,8 @@ class CalculoHospedagemService
         $dias = $diariasContratadas + $extraEntrada + $extraSaida;
 
         $valorTotal = round($valorTarifa * $dias, 2);
-
-        $valorPago = (float) ($hospedagem->valor_pago ?? 0);
-
-        $valorRestante = round($valorTotal - $valorPago, 2);
-
-        if ($valorRestante < 0) {
-            $valorRestante = 0;
-        }
+        $valorPago = round((float) ($hospedagem->valor_pago ?? 0), 2);
+        $valorRestante = max(0, round($valorTotal - $valorPago, 2));
 
         return [
             'dias' => $dias,
