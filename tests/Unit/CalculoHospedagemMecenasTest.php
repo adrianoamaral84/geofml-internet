@@ -67,6 +67,34 @@ class CalculoHospedagemMecenasTest extends TestCase
                     }
                 }
             }
+            // O pagamento restante antes do checkout considera o check-in real.
+            // Reserva de seis diárias, check-in e pagamento no mesmo dia: uma diária mínima.
+            $hospedagem = new HospedeComTarifaTeste;
+            $user = new User;
+            $user->mecenas = false;
+            $user->percentual_desconto = 0;
+            $hospedagem->setRelation('user', $user);
+            $hospedagem->valortarifa = 66;
+            $hospedagem->valor_pago = 0;
+            $hospedagem->data_inicio = '2026-12-07';
+            $hospedagem->data_termino = '2026-12-13';
+            $hospedagem->checkin_at = '2026-12-10 16:00:00';
+            $hospedagem->checkout_at = null;
+
+            Carbon::setTestNow(Carbon::parse('2026-12-10 16:00:00', 'America/Sao_Paulo'));
+
+            $calculoNormal = (new CalculoHospedagemService)->calcular($hospedagem);
+            $this->assertEquals(6, $calculoNormal['dias']);
+
+            $calculoRestante = (new CalculoHospedagemService)
+                ->calcularParaPagamentoRestante($hospedagem);
+
+            $this->assertEquals(1, $calculoRestante['dias']);
+            $this->assertEquals(66.00, $calculoRestante['valor_total']);
+            $this->assertEquals(66.00, $calculoRestante['valor_restante']);
+            $this->assertNull($hospedagem->checkout_at);
+            Carbon::setTestNow();
+
         } finally {
             Mockery::close();
         }
