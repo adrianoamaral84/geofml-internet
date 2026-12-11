@@ -4930,7 +4930,7 @@ public function meuspedido($id)
 
         $calculoService = new \App\Services\CalculoHospedagemService();
 
-        $calculo = $calculoService->calcular($hospedagem);
+        $calculo = $calculoService->calcularParaPagamentoRestante($hospedagem);
 
         $CheckInAntecipado = $calculo['checkin_antecipado'];
         $CheckOutAtrasado = $calculo['checkout_atrasado'];
