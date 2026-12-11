@@ -5,6 +5,7 @@ namespace Tests\Unit;
 use App\Hospede;
 use App\Services\CalculoHospedagemService;
 use App\User;
+use Carbon\Carbon;
 use Mockery;
 use PHPUnit\Framework\TestCase;
 
