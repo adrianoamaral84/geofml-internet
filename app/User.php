@@ -7,6 +7,7 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Auth;
 use App\GerenciarOm;
+use App\Notifications\ResetPasswordPtBr;
 use App\PerfilAcesso;
 
 class User extends Authenticatable
@@ -41,6 +42,12 @@ class User extends Authenticatable
     protected $casts = [
         'email_verified_at' => 'datetime',
     ];
+
+    /** Envia a redefinição de senha em português brasileiro. */
+    public function sendPasswordResetNotification($token)
+    {
+        $this->notify(new ResetPasswordPtBr($token));
+    }
 
 
 
