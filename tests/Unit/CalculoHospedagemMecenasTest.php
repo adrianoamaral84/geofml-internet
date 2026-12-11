@@ -94,6 +94,13 @@ class CalculoHospedagemMecenasTest extends TestCase
             $this->assertEquals(66.00, $calculoRestante['valor_total']);
             $this->assertEquals(66.00, $calculoRestante['valor_restante']);
             $this->assertNull($hospedagem->checkout_at);
+
+            // Check-in e checkout no mesmo dia também resultam em uma diária mínima.
+            $hospedagem->checkout_at = '2026-12-10 18:00:00';
+            $calculoCheckoutMesmoDia = (new CalculoHospedagemService)->calcular($hospedagem);
+            $this->assertEquals(1, $calculoCheckoutMesmoDia['dias']);
+            $this->assertEquals(66.00, $calculoCheckoutMesmoDia['valor_total']);
+
             Carbon::setTestNow();
 
         } finally {
