@@ -225,7 +225,7 @@ class PagamentoController extends Controller
     }
 
     /* O valor recebido pela URL é ignorado; o servidor sempre recalcula. */
-    $calculo = app(CalculoHospedagemService::class)->calcular($hospedagem);
+    $calculo = app(CalculoHospedagemService::class)->calcularParaPagamentoRestante($hospedagem);
     $valorRestante = round((float) $calculo['valor_restante'], 2);
 
 
