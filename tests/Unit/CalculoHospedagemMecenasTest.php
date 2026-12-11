@@ -104,6 +104,7 @@ class CalculoHospedagemMecenasTest extends TestCase
             Carbon::setTestNow();
 
         } finally {
+            Carbon::setTestNow();
             Mockery::close();
         }
     }
