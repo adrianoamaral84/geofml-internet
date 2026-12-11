@@ -86,8 +86,8 @@ class CalculoHospedagemService
         $dataInicioCalculo = $dataInicio->copy();
         $dataTerminoCalculo = $dataTermino->copy();
 
-        // O limite de saída continua sendo o fim contratado; só muda
-        // quando há checkout efetivo, preservando a regra de atraso.
+        // A tolerância de saída continua vinculada ao fim contratado.
+        // Um checkout antecipado não deve ser tratado como saída atrasada.
         $dataTerminoLimiteCheckout = $dataTermino->copy();
 
         if ($checkoutAt) {
