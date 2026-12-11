@@ -91,9 +91,17 @@ class CalculoHospedagemService
         $dataTerminoLimiteCheckout = $dataTermino->copy();
 
         if ($checkoutAt) {
+            // A hospedagem começou depois da data contratada: a cobrança
+            // deve começar no check-in efetivo, não no início reservado.
+            if (
+                $checkinAt &&
+                $checkinAt->copy()->startOfDay()->gt($dataInicioCalculo)
+            ) {
+                $dataInicioCalculo = $checkinAt->copy()->startOfDay();
+            }
+
             if ($checkoutAt->copy()->startOfDay()->lt($dataTermino)) {
                 $dataTerminoCalculo = $checkoutAt->copy()->startOfDay();
-                $dataTerminoLimiteCheckout = $dataTerminoCalculo->copy();
             }
         } elseif ($momentoPagamento && $checkinAt) {
             // Antes do checkout, cobra apenas o intervalo efetivamente
