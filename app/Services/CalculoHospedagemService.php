@@ -11,6 +11,27 @@ class CalculoHospedagemService
 {
     public function calcular(Hospede $hospedagem)
     {
+        return $this->calcularInterno($hospedagem, null);
+    }
+
+    /**
+     * Calcula o valor devido até o momento do pagamento restante,
+     * considerando a data real do check-in quando ainda não houve checkout.
+     */
+    public function calcularParaPagamentoRestante(
+        Hospede $hospedagem,
+        ?Carbon $momentoReferencia = null
+    ) {
+        return $this->calcularInterno(
+            $hospedagem,
+            $momentoReferencia ?: Carbon::now('America/Sao_Paulo')
+        );
+    }
+
+    private function calcularInterno(
+        Hospede $hospedagem,
+        ?Carbon $momentoPagamento
+    ) {
         $timezone = 'America/Sao_Paulo';
 
         $horarios = Horario::first();
@@ -58,16 +79,35 @@ class CalculoHospedagemService
             ? Carbon::parse($hospedagem->checkout_at, $timezone)
             : null;
 
+        $checkinAt = $hospedagem->checkin_at
+            ? Carbon::parse($hospedagem->checkin_at, $timezone)
+            : null;
+
+        $dataInicioCalculo = $dataInicio->copy();
         $dataTerminoCalculo = $dataTermino->copy();
 
-        if (
-            $checkoutAt &&
-            $checkoutAt->copy()->startOfDay()->lt($dataTermino)
-        ) {
-            $dataTerminoCalculo = $checkoutAt->copy()->startOfDay();
+        // O limite de saída continua sendo o fim contratado; só muda
+        // quando há checkout efetivo, preservando a regra de atraso.
+        $dataTerminoLimiteCheckout = $dataTermino->copy();
+
+        if ($checkoutAt) {
+            if ($checkoutAt->copy()->startOfDay()->lt($dataTermino)) {
+                $dataTerminoCalculo = $checkoutAt->copy()->startOfDay();
+                $dataTerminoLimiteCheckout = $dataTerminoCalculo->copy();
+            }
+        } elseif ($momentoPagamento && $checkinAt) {
+            // Antes do checkout, cobra apenas o intervalo efetivamente
+            // utilizado: do check-in real até a data do pagamento.
+            if ($checkinAt->copy()->startOfDay()->gt($dataInicioCalculo)) {
+                $dataInicioCalculo = $checkinAt->copy()->startOfDay();
+            }
+
+            if ($momentoPagamento->copy()->startOfDay()->lt($dataTerminoCalculo)) {
+                $dataTerminoCalculo = $momentoPagamento->copy()->startOfDay();
+            }
         }
 
-        $diariasContratadas = $dataInicio->diffInDays($dataTerminoCalculo);
+        $diariasContratadas = $dataInicioCalculo->diffInDays($dataTerminoCalculo);
 
         if ($diariasContratadas < 1) {
             $diariasContratadas = 1;
@@ -85,12 +125,7 @@ class CalculoHospedagemService
          * ----------------------------------------------------
          */
 
-        if ($hospedagem->checkin_at) {
-            $checkinAt = Carbon::parse(
-                $hospedagem->checkin_at,
-                $timezone
-            );
-
+        if ($checkinAt) {
             /*
              * Exemplo:
              *
@@ -158,9 +193,8 @@ class CalculoHospedagemService
          * Quando houver checkout realizado, usa checkout_at.
          * Enquanto a hospedagem estiver aberta, usa o horário atual.
          */
-        $momentoFinal = $hospedagem->checkout_at
-            ? Carbon::parse($hospedagem->checkout_at, $timezone)
-            : Carbon::now($timezone);
+        $momentoFinal = $checkoutAt
+            ?: ($momentoPagamento ?: Carbon::now($timezone));
 
         /*
          * Exemplo:
@@ -169,7 +203,7 @@ class CalculoHospedagemService
          * Tolerância: 2 horas
          * Limite final: 14:00
          */
-        $limiteCheckoutReserva = $dataTerminoCalculo
+        $limiteCheckoutReserva = $dataTerminoLimiteCheckout
             ->copy()
             ->setTimeFromTimeString($horarios->saida)
             ->addHours($tolerancia);
@@ -184,7 +218,7 @@ class CalculoHospedagemService
              * Continua até 08/07 antes das 14h
              * = 1 diária adicional.
              */
-            $extraSaida = $dataTerminoCalculo->diffInDays(
+            $extraSaida = $dataTerminoLimiteCheckout->diffInDays(
                 $momentoFinal->copy()->startOfDay()
             );
 
